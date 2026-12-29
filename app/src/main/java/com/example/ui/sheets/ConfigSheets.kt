@@ -25,11 +25,13 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DashboardCustomize
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
@@ -186,6 +188,51 @@ fun SettingsSheet(
                             checked = settings.allowThirdPartyCookies,
                             onCheckedChange = { checked -> onUpdateSettings { it.copy(allowThirdPartyCookies = checked) } }
                         )
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSheet(ActiveSheet.PRIVACY_DASHBOARD) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Security, contentDescription = null, tint = colors.accent)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Privacy Dashboard", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("Unified DNS, Ad Blocking & protection presets", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSheet(ActiveSheet.PRIVATE_DNS) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Dns, contentDescription = null, tint = colors.accentSecondary)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Private DNS", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("DNS-over-HTTPS (DoH), DoT & fallback policy", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSheet(ActiveSheet.AD_BLOCK_SETTINGS) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Shield, contentDescription = null, tint = colors.accent)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Ad Blocking", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("Filter lists, 9 categories, custom rules & whitelist", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
                     }
                 }
             }
@@ -406,10 +453,26 @@ fun ToolsHubSheet(
             }
             item {
                 ToolCard(
+                    icon = Icons.Outlined.Security,
+                    title = "Privacy Dashboard",
+                    subtitle = "Combined Private DNS, Ad Blocking & live stats",
+                    onClick = { onOpenSheet(ActiveSheet.PRIVACY_DASHBOARD) }
+                )
+            }
+            item {
+                ToolCard(
+                    icon = Icons.Outlined.Dns,
+                    title = "Private DNS",
+                    subtitle = "Configure encrypted DoH / DoT providers & test connection",
+                    onClick = { onOpenSheet(ActiveSheet.PRIVATE_DNS) }
+                )
+            }
+            item {
+                ToolCard(
                     icon = Icons.Outlined.Shield,
-                    title = "Content Block Rules",
+                    title = "Ad Blocking Engine",
                     subtitle = "$totalBlocked blocked requests · $builtInRules active rules",
-                    onClick = { onOpenSheet(ActiveSheet.BLOCK_RULES) }
+                    onClick = { onOpenSheet(ActiveSheet.AD_BLOCK_SETTINGS) }
                 )
             }
             item {

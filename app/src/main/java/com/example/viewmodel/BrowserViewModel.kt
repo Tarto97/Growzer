@@ -60,12 +60,25 @@ import com.example.data.GrowzerDatabase
 import com.example.data.GrowzerRepository
 import com.example.data.HomepageShortcutEntity
 import com.example.data.MarkedAdEntity
+import com.example.data.FilterSubscriptionEntity
 import com.example.data.MenuConfigEntity
 import com.example.data.SavedPageEntity
 import com.example.data.SettingsStore
 import com.example.data.SitePolicyEntity
 import com.example.menu.MenuActionIds
 import com.example.menu.MenuRegistry
+import com.example.privacy.adblock.AdBlockConfig
+import com.example.privacy.adblock.AdBlockEngine
+import com.example.privacy.adblock.FilterCategory
+import com.example.privacy.adblock.FilterRuleParser
+import com.example.privacy.adblock.FilterSubscriptionManager
+import com.example.privacy.adblock.PrivacyPreset
+import com.example.privacy.dns.DnsConfig
+import com.example.privacy.dns.DnsFallbackPolicy
+import com.example.privacy.dns.DnsMode
+import com.example.privacy.dns.DnsProtocol
+import com.example.privacy.dns.DnsValidator
+import com.example.privacy.dns.PrivateDnsManager
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
 import com.example.vendor.AndroidWebViewVendor
@@ -83,6 +96,7 @@ import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -91,7 +105,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val repository = GrowzerRepository(db, settingsStore)
     val vendor = AndroidWebViewVendor()
     val contentBlocker = ContentBlocker()
+    val dnsManager = PrivateDnsManager()
+    val adBlockEngine = AdBlockEngine()
+    val subscriptionManager = FilterSubscriptionManager(application, repository, dnsManager, adBlockEngine)
     private val downloadCoordinator = DownloadCoordinator(application, repository, viewModelScope)
+    private val pendingStatsFlushCount = AtomicInteger(0)
+    @Volatile
+    private var autoRefreshChecked = false
 
     private val _uiState = MutableStateFlow(BrowserUiState())
     val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
@@ -127,6 +147,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             repository.seedDefaultBookmarksIfEmpty()
             repository.seedDefaultShortcutsIfEmpty()
+            repository.seedBuiltInFilterListsIfEmpty()
+            val persistedStats = repository.loadPrivacyStats()
+            adBlockEngine.statsManager.seedFromPersisted(persistedStats)
+            _uiState.update { it.copy(privacyStats = adBlockEngine.snapshotStats()) }
         }
         viewModelScope.launch {
             repository.settings.collect { settings ->
@@ -138,6 +162,44 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         settings.themeMode == ThemeMode.DARK
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            repository.dnsConfig.collect { cfg ->
+                dnsManager.updateConfig(cfg)
+                _uiState.update { it.copy(dnsConfig = cfg) }
+            }
+        }
+        viewModelScope.launch {
+            dnsManager.status.collect { status ->
+                _uiState.update { it.copy(dnsStatus = status) }
+            }
+        }
+        viewModelScope.launch {
+            repository.adBlockConfig.collect { cfg ->
+                adBlockEngine.updateConfig(cfg)
+                _uiState.update { it.copy(adBlockConfig = cfg) }
+            }
+        }
+        viewModelScope.launch {
+            repository.filterSubscriptions.collect { subs ->
+                _uiState.update { it.copy(filterSubscriptions = subs) }
+                subscriptionManager.loadCachedSubscriptionsIntoEngine(subs)
+                _uiState.update { it.copy(privacyStats = adBlockEngine.snapshotStats()) }
+                if (!autoRefreshChecked && subs.isNotEmpty() && _uiState.value.adBlockConfig.autoUpdateEnabled) {
+                    autoRefreshChecked = true
+                    viewModelScope.launch(Dispatchers.IO) {
+                        subscriptionManager.refreshStaleSubscriptionsIfOnline(subs)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.whitelistedDomains.collect { list ->
+                val permanent = list.filterNot { it.isTemporary }.map { it.domain }.toSet()
+                val temporary = list.filter { it.isTemporary }.map { it.domain }.toSet()
+                adBlockEngine.updateWhitelist(permanent, temporary)
+                _uiState.update { it.copy(whitelistedDomains = list) }
             }
         }
         viewModelScope.launch {
@@ -188,7 +250,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.adBlockRules.collect { rules ->
                 contentBlocker.updateCustomRules(rules)
-                _uiState.update { it.copy(adBlockRules = rules) }
+                adBlockEngine.updateCustomRules(rules)
+                _uiState.update {
+                    it.copy(
+                        adBlockRules = rules,
+                        privacyStats = adBlockEngine.snapshotStats()
+                    )
+                }
             }
         }
     }
@@ -544,13 +612,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     return null
                 }
                 val tab = _uiState.value.tabs.firstOrNull { it.id == tabId }
-                val globalBlocking = _uiState.value.settings.adBlockingEnabled
                 val siteBlocking = !(tab?.blockingDisabledForSite ?: false)
                 val pageHost = UrlUtils.extractHost(tab?.url ?: reqUrl)
-                val decision = contentBlocker.evaluateRequest(
+                val decision = adBlockEngine.evaluateRequest(
                     requestUrl = reqUrl,
                     pageHost = pageHost,
-                    blockingEnabled = globalBlocking && siteBlocking
+                    blockingEnabledForTab = siteBlocking
                 )
                 val resType = inferResourceType(reqUrl, request.isForMainFrame)
                 val logEntry = NetworkLogEntry(
@@ -561,6 +628,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     isBlocked = decision.shouldBlock,
                     reason = decision.reason
                 )
+                val snapshot = if (decision.shouldBlock) adBlockEngine.snapshotStats() else null
+                if (decision.shouldBlock && pendingStatsFlushCount.incrementAndGet() >= 5) {
+                    pendingStatsFlushCount.set(0)
+                    snapshot?.let { snap ->
+                        viewModelScope.launch(Dispatchers.IO) { repository.savePrivacyStats(snap) }
+                    }
+                }
                 _uiState.update { state ->
                     val nextLog = (listOf(logEntry) + state.networkLog).take(120)
                     val nextTabs = if (decision.shouldBlock) {
@@ -569,7 +643,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     state.copy(
                         networkLog = nextLog,
                         tabs = nextTabs,
-                        totalBlockedRequests = state.totalBlockedRequests + if (decision.shouldBlock) 1 else 0
+                        totalBlockedRequests = state.totalBlockedRequests + if (decision.shouldBlock) 1 else 0,
+                        privacyStats = snapshot ?: state.privacyStats
                     )
                 }
 
@@ -636,10 +711,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 persistTabs()
-                // Inject cosmetic CSS rules if blocking is enabled
-                if (view != null && _uiState.value.settings.adBlockingEnabled && tab?.blockingDisabledForSite != true) {
+                // Inject cosmetic CSS rules via the modular AdBlockEngine (respects whitelist & exceptions)
+                if (view != null && _uiState.value.adBlockConfig.masterEnabled && tab?.blockingDisabledForSite != true) {
                     val host = UrlUtils.extractHost(safeUrl)
-                    contentBlocker.buildCssHidingScript(host)?.let { cssScript ->
+                    adBlockEngine.buildCssHidingScript(host, blockingEnabledForTab = true)?.let { cssScript ->
                         vendor.executeScript(view, cssScript)
                     }
                 }
@@ -1607,26 +1682,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             MenuActionIds.DISABLE_BLOCKING -> {
                 dismissFloatingMenu()
-                if (activeTab != null) {
-                    val nextDisabled = !activeTab.blockingDisabledForSite
-                    updateTab(activeTab.id) { it.copy(blockingDisabledForSite = nextDisabled) }
-                    val host = activeTab.domain
-                    if (host.isNotBlank() && host != "growzer://home") {
-                        viewModelScope.launch(Dispatchers.IO) {
-                            repository.upsertSitePolicy(
-                                SitePolicyEntity(
-                                    host = host,
-                                    blockingEnabled = !nextDisabled
-                                )
-                            )
-                        }
-                    }
-                    activeWv?.let { vendor.reload(it) }
-                    showStatus(
-                        if (nextDisabled) "Blocking paused for $host"
-                        else "Blocking enabled for $host"
-                    )
-                }
+                toggleCurrentSiteAdBlocking(temporary = false)
             }
 
             MenuActionIds.MARK_AS_AD -> {
@@ -1900,6 +1956,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun addCustomBlockRule(pattern: String, hostScope: String, ruleType: String) {
         val clean = pattern.trim()
         if (clean.isEmpty()) return
+        val check = FilterRuleParser.validateCustomRule(clean)
+        if (!check.isValid && ruleType != AdBlockRuleEntity.TYPE_CSS_SELECTOR) {
+            showStatus(check.errorMessage ?: "Invalid filter rule")
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             repository.addAdBlockRule(
                 AdBlockRuleEntity(pattern = clean, hostScope = hostScope.trim(), ruleType = ruleType)
@@ -1913,6 +1974,279 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteBlockRule(id: Long) {
         viewModelScope.launch(Dispatchers.IO) { repository.deleteAdBlockRule(id) }
+    }
+
+    // ---------------- Private DNS, Ad Blocking & Unified Privacy Controls ----------------
+
+    fun updateDnsConfig(transform: (DnsConfig) -> DnsConfig) {
+        viewModelScope.launch {
+            val next = transform(_uiState.value.dnsConfig)
+            val validation = DnsValidator.validateConfig(next)
+            if (!validation.isValid && next.enabled) {
+                showStatus(validation.errorMessage ?: "Invalid DNS configuration")
+                return@launch
+            }
+            repository.updateDnsConfig { next }
+        }
+    }
+
+    fun testDnsConnection() {
+        if (_uiState.value.isTestingDns) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingDns = true, dnsTestResult = null) }
+            val result = dnsManager.testConnection("example.com")
+            _uiState.update { it.copy(isTestingDns = false, dnsTestResult = result) }
+        }
+    }
+
+    fun clearDnsCache() {
+        dnsManager.clearCache()
+        showStatus("DNS cache cleared")
+    }
+
+    fun resetDnsConfig() {
+        dnsManager.clearCache()
+        viewModelScope.launch {
+            repository.updateDnsConfig { DnsConfig() }
+            _uiState.update { it.copy(dnsTestResult = null) }
+            showStatus("Private DNS reset to defaults")
+        }
+    }
+
+    fun updateAdBlockConfig(transform: (AdBlockConfig) -> AdBlockConfig) {
+        viewModelScope.launch {
+            repository.updateAdBlockConfig { current ->
+                transform(current).copy(activePreset = PrivacyPreset.CUSTOM)
+            }
+        }
+    }
+
+    fun toggleFilterCategory(category: FilterCategory, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateAdBlockConfig { current ->
+                val nextCats = if (enabled) current.enabledCategories + category else current.enabledCategories - category
+                current.copy(enabledCategories = nextCats, activePreset = PrivacyPreset.CUSTOM)
+            }
+        }
+    }
+
+    fun applyPrivacyPreset(preset: PrivacyPreset) {
+        viewModelScope.launch {
+            when (preset) {
+                PrivacyPreset.DNS_ONLY -> {
+                    repository.updateDnsConfig {
+                        it.copy(enabled = true, mode = DnsMode.PROVIDER, protocol = DnsProtocol.DOH)
+                    }
+                    repository.updateAdBlockConfig {
+                        it.copy(masterEnabled = false, activePreset = preset)
+                    }
+                }
+                PrivacyPreset.ADBLOCK_ONLY -> {
+                    repository.updateDnsConfig { it.copy(enabled = false) }
+                    repository.updateAdBlockConfig {
+                        it.copy(
+                            masterEnabled = true,
+                            trackingProtectionEnabled = true,
+                            annoyanceBlockingEnabled = true,
+                            enabledCategories = FilterCategory.allEnabled(),
+                            activePreset = preset
+                        )
+                    }
+                }
+                PrivacyPreset.DNS_AND_ADBLOCK -> {
+                    repository.updateDnsConfig {
+                        it.copy(enabled = true, mode = DnsMode.PROVIDER, protocol = DnsProtocol.DOH)
+                    }
+                    repository.updateAdBlockConfig {
+                        it.copy(
+                            masterEnabled = true,
+                            trackingProtectionEnabled = true,
+                            annoyanceBlockingEnabled = false,
+                            enabledCategories = setOf(
+                                FilterCategory.GENERAL_ADS,
+                                FilterCategory.MOBILE_ADS,
+                                FilterCategory.TRACKING,
+                                FilterCategory.ANALYTICS,
+                                FilterCategory.MALICIOUS,
+                                FilterCategory.CUSTOM_LISTS
+                            ),
+                            activePreset = preset
+                        )
+                    }
+                }
+                PrivacyPreset.TRACKING_ONLY -> {
+                    repository.updateAdBlockConfig {
+                        it.copy(
+                            masterEnabled = true,
+                            trackingProtectionEnabled = true,
+                            annoyanceBlockingEnabled = false,
+                            enabledCategories = setOf(
+                                FilterCategory.TRACKING,
+                                FilterCategory.ANALYTICS,
+                                FilterCategory.SOCIAL,
+                                FilterCategory.MALICIOUS
+                            ),
+                            activePreset = preset
+                        )
+                    }
+                }
+                PrivacyPreset.ALL_PROTECTIONS -> {
+                    repository.updateDnsConfig {
+                        it.copy(
+                            enabled = true,
+                            mode = DnsMode.PROVIDER,
+                            protocol = DnsProtocol.DOH,
+                            fallbackPolicy = DnsFallbackPolicy.STRICT
+                        )
+                    }
+                    repository.updateAdBlockConfig {
+                        it.copy(
+                            masterEnabled = true,
+                            trackingProtectionEnabled = true,
+                            annoyanceBlockingEnabled = true,
+                            enabledCategories = FilterCategory.allEnabled(),
+                            activePreset = preset
+                        )
+                    }
+                }
+                PrivacyPreset.CUSTOM -> {
+                    repository.updateAdBlockConfig { it.copy(activePreset = PrivacyPreset.CUSTOM) }
+                }
+            }
+            showStatus("Applied preset: ${preset.label}")
+        }
+    }
+
+    fun toggleCurrentSiteAdBlocking(temporary: Boolean = false) {
+        val activeTab = _uiState.value.activeTab ?: return
+        val host = activeTab.domain
+        if (host.isBlank() || host == "growzer://home") {
+            showStatus("Open a website to change its protection status")
+            return
+        }
+        val cleanHost = host.lowercase().removePrefix("www.")
+        val currentlyWhitelisted = adBlockEngine.isSiteWhitelisted(cleanHost) || activeTab.blockingDisabledForSite
+        val nextEnabled = currentlyWhitelisted
+
+        updateTab(activeTab.id) { it.copy(blockingDisabledForSite = !nextEnabled) }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (nextEnabled) {
+                repository.removeWhitelistedDomain(cleanHost)
+                repository.upsertSitePolicy(SitePolicyEntity(host = host, blockingEnabled = true))
+            } else {
+                repository.upsertWhitelistedDomain(cleanHost, isTemporary = temporary, note = "Paused from browser menu")
+                repository.upsertSitePolicy(SitePolicyEntity(host = host, blockingEnabled = false))
+            }
+        }
+        webViews[activeTab.id]?.let { vendor.reload(it) }
+        showStatus(
+            if (nextEnabled) "Ad blocking enabled for $cleanHost"
+            else if (temporary) "Temporarily paused ad blocking on $cleanHost"
+            else "Whitelisted $cleanHost"
+        )
+    }
+
+    fun addWhitelistedDomain(rawDomain: String, isTemporary: Boolean, note: String = "") {
+        val clean = rawDomain.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore('/').removePrefix("www.")
+        if (clean.isBlank() || !clean.contains('.')) {
+            showStatus("Enter a valid domain (e.g. example.com)")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.upsertWhitelistedDomain(clean, isTemporary, note)
+            showStatus("Added $clean to whitelist")
+        }
+    }
+
+    fun removeWhitelistedDomain(domain: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.removeWhitelistedDomain(domain)
+            showStatus("Removed $domain from whitelist")
+        }
+    }
+
+    fun addCustomFilterSubscription(name: String, url: String, category: FilterCategory) {
+        val validationError = subscriptionManager.validateSubscriptionUrl(url)
+        if (validationError != null) {
+            showStatus(validationError)
+            return
+        }
+        val cleanName = name.trim().ifBlank { UrlUtils.extractHost(url).ifBlank { "Custom Filter" } }
+        val id = "custom_${System.currentTimeMillis()}"
+        val entity = FilterSubscriptionEntity(
+            id = id,
+            name = cleanName,
+            url = url.trim(),
+            category = category.id,
+            description = "User-added subscription list",
+            enabled = true,
+            isBuiltIn = false
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.upsertFilterSubscription(entity)
+            _uiState.update { it.copy(isUpdatingFilters = true) }
+            val ok = subscriptionManager.updateSubscription(entity)
+            _uiState.update { it.copy(isUpdatingFilters = false) }
+            showStatus(if (ok) "Added & loaded $cleanName" else "Saved $cleanName (download failed)")
+        }
+    }
+
+    fun toggleFilterSubscription(id: String, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.setFilterSubscriptionEnabled(id, enabled)
+        }
+    }
+
+    fun updateSingleFilterSubscription(sub: FilterSubscriptionEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isUpdatingFilters = true) }
+            val ok = subscriptionManager.updateSubscription(sub)
+            _uiState.update { it.copy(isUpdatingFilters = false) }
+            showStatus(if (ok) "Updated ${sub.name}" else "Failed to update ${sub.name}")
+        }
+    }
+
+    fun updateAllFilterSubscriptions() {
+        val subs = _uiState.value.filterSubscriptions
+        if (subs.none { it.enabled }) {
+            showStatus("Enable at least one filter list first")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isUpdatingFilters = true) }
+            val (ok, fail) = subscriptionManager.updateAllEnabled(subs)
+            _uiState.update { it.copy(isUpdatingFilters = false) }
+            showStatus("Updated $ok filter list(s)" + if (fail > 0) " · $fail failed" else "")
+        }
+    }
+
+    fun deleteFilterSubscription(sub: FilterSubscriptionEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            sub.filePath?.let { runCatching { File(it).delete() } }
+            repository.deleteFilterSubscription(sub.id)
+            showStatus("Removed ${sub.name}")
+        }
+    }
+
+    fun clearFilterCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            subscriptionManager.clearCache(_uiState.value.filterSubscriptions)
+            _uiState.update { it.copy(privacyStats = adBlockEngine.snapshotStats()) }
+            showStatus("Filter cache cleared")
+        }
+    }
+
+    fun resetAdBlockSettings() {
+        viewModelScope.launch(Dispatchers.IO) {
+            subscriptionManager.clearCache(_uiState.value.filterSubscriptions)
+            repository.deleteCustomFilterSubscriptions()
+            repository.clearAllWhitelist()
+            repository.clearPrivacyStats()
+            adBlockEngine.statsManager.reset()
+            repository.updateAdBlockConfig { AdBlockConfig() }
+            _uiState.update { it.copy(privacyStats = adBlockEngine.snapshotStats()) }
+            showStatus("Ad Blocking settings reset to defaults")
+        }
     }
 
     private fun toggleReadAloud() {

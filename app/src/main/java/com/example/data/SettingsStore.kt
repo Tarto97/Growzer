@@ -14,6 +14,14 @@ import com.example.core.HomepageConfig
 import com.example.core.OrientationMode
 import com.example.core.SearchEngine
 import com.example.core.ShortcutLayout
+import com.example.privacy.adblock.AdBlockConfig
+import com.example.privacy.adblock.FilterCategory
+import com.example.privacy.adblock.PrivacyPreset
+import com.example.privacy.dns.DnsConfig
+import com.example.privacy.dns.DnsFallbackPolicy
+import com.example.privacy.dns.DnsMode
+import com.example.privacy.dns.DnsProtocol
+import com.example.privacy.dns.DnsProviderPreset
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -53,10 +61,31 @@ class SettingsStore(private val context: Context) {
         val HP_BG_PRESET = stringPreferencesKey("hp_bg_preset")
         val HP_WALLPAPER_PATH = stringPreferencesKey("hp_wallpaper_path")
         val HP_WALLPAPER_DIM = intPreferencesKey("hp_wallpaper_dim")
+
+        // Private DNS Config Keys
+        val DNS_ENABLED = booleanPreferencesKey("dns_enabled")
+        val DNS_MODE = stringPreferencesKey("dns_mode")
+        val DNS_PROTOCOL = stringPreferencesKey("dns_protocol")
+        val DNS_PROVIDER = stringPreferencesKey("dns_provider")
+        val DNS_CUSTOM_DOH_URL = stringPreferencesKey("dns_custom_doh_url")
+        val DNS_CUSTOM_DOT_HOST = stringPreferencesKey("dns_custom_dot_host")
+        val DNS_FALLBACK_POLICY = stringPreferencesKey("dns_fallback_policy")
+        val DNS_SUPPORT_IPV6 = booleanPreferencesKey("dns_support_ipv6")
+        val DNS_CACHE_ENABLED = booleanPreferencesKey("dns_cache_enabled")
+
+        // Ad Blocking Engine Config Keys
+        val AB_MASTER_ENABLED = booleanPreferencesKey("ab_master_enabled")
+        val AB_TRACKING_ENABLED = booleanPreferencesKey("ab_tracking_enabled")
+        val AB_ANNOYANCES_ENABLED = booleanPreferencesKey("ab_annoyances_enabled")
+        val AB_AUTO_UPDATE = booleanPreferencesKey("ab_auto_update")
+        val AB_ENABLED_CATEGORIES = stringPreferencesKey("ab_enabled_categories")
+        val AB_ACTIVE_PRESET = stringPreferencesKey("ab_active_preset")
     }
 
     val settingsFlow: Flow<BrowserSettings> = context.growzerPrefs.data.map(::readBrowserSettings)
     val homepageConfigFlow: Flow<HomepageConfig> = context.growzerPrefs.data.map(::readHomepageConfig)
+    val dnsConfigFlow: Flow<DnsConfig> = context.growzerPrefs.data.map(::readDnsConfig)
+    val adBlockConfigFlow: Flow<AdBlockConfig> = context.growzerPrefs.data.map(::readAdBlockConfig)
 
     private fun readBrowserSettings(prefs: Preferences): BrowserSettings = BrowserSettings(
         themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.id),
@@ -133,6 +162,69 @@ class SettingsStore(private val context: Context) {
                 prefs[Keys.HP_WALLPAPER_PATH] = next.customWallpaperPath
             }
             prefs[Keys.HP_WALLPAPER_DIM] = next.wallpaperDimPercent.coerceIn(0, 85)
+        }
+    }
+
+    private fun readDnsConfig(prefs: Preferences): DnsConfig = DnsConfig(
+        enabled = prefs[Keys.DNS_ENABLED] ?: false,
+        mode = DnsMode.fromId(prefs[Keys.DNS_MODE] ?: DnsMode.AUTOMATIC.id),
+        protocol = DnsProtocol.fromId(prefs[Keys.DNS_PROTOCOL] ?: DnsProtocol.DOH.id),
+        providerPreset = DnsProviderPreset.fromId(prefs[Keys.DNS_PROVIDER] ?: DnsProviderPreset.CLOUDFLARE.id),
+        customDohUrl = prefs[Keys.DNS_CUSTOM_DOH_URL] ?: "",
+        customDotHostname = prefs[Keys.DNS_CUSTOM_DOT_HOST] ?: "",
+        fallbackPolicy = DnsFallbackPolicy.fromId(
+            prefs[Keys.DNS_FALLBACK_POLICY] ?: DnsFallbackPolicy.ENCRYPTED_THEN_SYSTEM.id
+        ),
+        supportIpv6 = prefs[Keys.DNS_SUPPORT_IPV6] ?: true,
+        cacheEnabled = prefs[Keys.DNS_CACHE_ENABLED] ?: true
+    )
+
+    suspend fun updateDnsConfig(transform: (DnsConfig) -> DnsConfig) {
+        context.growzerPrefs.edit { prefs ->
+            val next = transform(readDnsConfig(prefs))
+            prefs[Keys.DNS_ENABLED] = next.enabled
+            prefs[Keys.DNS_MODE] = next.mode.id
+            prefs[Keys.DNS_PROTOCOL] = next.protocol.id
+            prefs[Keys.DNS_PROVIDER] = next.providerPreset.id
+            prefs[Keys.DNS_CUSTOM_DOH_URL] = next.customDohUrl.trim()
+            prefs[Keys.DNS_CUSTOM_DOT_HOST] = next.customDotHostname.trim()
+            prefs[Keys.DNS_FALLBACK_POLICY] = next.fallbackPolicy.id
+            prefs[Keys.DNS_SUPPORT_IPV6] = next.supportIpv6
+            prefs[Keys.DNS_CACHE_ENABLED] = next.cacheEnabled
+        }
+    }
+
+    private fun readAdBlockConfig(prefs: Preferences): AdBlockConfig {
+        val rawCats = prefs[Keys.AB_ENABLED_CATEGORIES]
+        val categories = if (rawCats == null) {
+            FilterCategory.allEnabled()
+        } else {
+            rawCats.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { FilterCategory.fromId(it) }
+                .toSet()
+        }
+        return AdBlockConfig(
+            masterEnabled = prefs[Keys.AB_MASTER_ENABLED] ?: prefs[Keys.AD_BLOCKING] ?: true,
+            trackingProtectionEnabled = prefs[Keys.AB_TRACKING_ENABLED] ?: true,
+            annoyanceBlockingEnabled = prefs[Keys.AB_ANNOYANCES_ENABLED] ?: true,
+            autoUpdateEnabled = prefs[Keys.AB_AUTO_UPDATE] ?: true,
+            enabledCategories = categories,
+            activePreset = PrivacyPreset.fromId(prefs[Keys.AB_ACTIVE_PRESET] ?: PrivacyPreset.ADBLOCK_ONLY.id)
+        )
+    }
+
+    suspend fun updateAdBlockConfig(transform: (AdBlockConfig) -> AdBlockConfig) {
+        context.growzerPrefs.edit { prefs ->
+            val next = transform(readAdBlockConfig(prefs))
+            prefs[Keys.AB_MASTER_ENABLED] = next.masterEnabled
+            prefs[Keys.AD_BLOCKING] = next.masterEnabled // keep legacy toggle in sync
+            prefs[Keys.AB_TRACKING_ENABLED] = next.trackingProtectionEnabled
+            prefs[Keys.AB_ANNOYANCES_ENABLED] = next.annoyanceBlockingEnabled
+            prefs[Keys.AB_AUTO_UPDATE] = next.autoUpdateEnabled
+            prefs[Keys.AB_ENABLED_CATEGORIES] = next.enabledCategories.joinToString(",") { it.id }
+            prefs[Keys.AB_ACTIVE_PRESET] = next.activePreset.id
         }
     }
 }

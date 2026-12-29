@@ -175,3 +175,59 @@ interface MarkedAdDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface FilterSubscriptionDao {
+    @Query("SELECT * FROM filter_subscriptions ORDER BY isBuiltIn DESC, name ASC")
+    fun observeAll(): Flow<List<FilterSubscriptionEntity>>
+
+    @Query("SELECT * FROM filter_subscriptions")
+    suspend fun getAll(): List<FilterSubscriptionEntity>
+
+    @Query("SELECT COUNT(*) FROM filter_subscriptions WHERE isBuiltIn = 1")
+    suspend fun builtInCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: FilterSubscriptionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<FilterSubscriptionEntity>)
+
+    @Query("UPDATE filter_subscriptions SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: String, enabled: Boolean)
+
+    @Query("DELETE FROM filter_subscriptions WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM filter_subscriptions WHERE isBuiltIn = 0")
+    suspend fun deleteCustom()
+}
+
+@Dao
+interface WhitelistedDomainDao {
+    @Query("SELECT * FROM whitelisted_domains ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<WhitelistedDomainEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: WhitelistedDomainEntity)
+
+    @Query("DELETE FROM whitelisted_domains WHERE domain = :domain")
+    suspend fun deleteByDomain(domain: String)
+
+    @Query("DELETE FROM whitelisted_domains WHERE isTemporary = 1")
+    suspend fun clearTemporary()
+
+    @Query("DELETE FROM whitelisted_domains")
+    suspend fun clearAll()
+}
+
+@Dao
+interface PrivacyStatsDao {
+    @Query("SELECT * FROM privacy_stats WHERE id = 1")
+    suspend fun get(): PrivacyStatsEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(stats: PrivacyStatsEntity)
+
+    @Query("DELETE FROM privacy_stats")
+    suspend fun clear()
+}

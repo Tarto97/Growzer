@@ -4,6 +4,10 @@ import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
 import com.example.core.HomepageConfig
 import com.example.core.HomepageDefaults
+import com.example.privacy.adblock.AdBlockConfig
+import com.example.privacy.adblock.FilterListCatalog
+import com.example.privacy.adblock.PrivacyStatsSnapshot
+import com.example.privacy.dns.DnsConfig
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,8 +25,12 @@ class GrowzerRepository(
     val adBlockRules: Flow<List<AdBlockRuleEntity>> = db.adBlockRuleDao().observeAll()
     val shortcuts: Flow<List<HomepageShortcutEntity>> = db.homepageShortcutDao().observeAll()
     val markedAds: Flow<List<MarkedAdEntity>> = db.markedAdDao().observeAll()
+    val filterSubscriptions: Flow<List<FilterSubscriptionEntity>> = db.filterSubscriptionDao().observeAll()
+    val whitelistedDomains: Flow<List<WhitelistedDomainEntity>> = db.whitelistedDomainDao().observeAll()
     val settings: Flow<BrowserSettings> = settingsStore.settingsFlow
     val homepageConfig: Flow<HomepageConfig> = settingsStore.homepageConfigFlow
+    val dnsConfig: Flow<DnsConfig> = settingsStore.dnsConfigFlow
+    val adBlockConfig: Flow<AdBlockConfig> = settingsStore.adBlockConfigFlow
 
     suspend fun seedDefaultBookmarksIfEmpty() {
         if (db.bookmarkDao().count() == 0) {
@@ -161,4 +169,73 @@ class GrowzerRepository(
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) = settingsStore.update(transform)
     suspend fun updateHomepageConfig(transform: (HomepageConfig) -> HomepageConfig) =
         settingsStore.updateHomepageConfig(transform)
+    suspend fun updateDnsConfig(transform: (DnsConfig) -> DnsConfig) = settingsStore.updateDnsConfig(transform)
+    suspend fun updateAdBlockConfig(transform: (AdBlockConfig) -> AdBlockConfig) =
+        settingsStore.updateAdBlockConfig(transform)
+
+    suspend fun seedBuiltInFilterListsIfEmpty() {
+        if (db.filterSubscriptionDao().builtInCount() == 0) {
+            db.filterSubscriptionDao().upsertAll(
+                FilterListCatalog.builtInSubscriptions.map { preset ->
+                    FilterSubscriptionEntity(
+                        id = preset.id,
+                        name = preset.name,
+                        url = preset.url,
+                        category = preset.category.id,
+                        description = preset.description,
+                        enabled = preset.defaultEnabled,
+                        isBuiltIn = true
+                    )
+                }
+            )
+        }
+    }
+
+    suspend fun upsertFilterSubscription(sub: FilterSubscriptionEntity) = db.filterSubscriptionDao().upsert(sub)
+    suspend fun setFilterSubscriptionEnabled(id: String, enabled: Boolean) = db.filterSubscriptionDao().setEnabled(id, enabled)
+    suspend fun deleteFilterSubscription(id: String) = db.filterSubscriptionDao().deleteById(id)
+    suspend fun deleteCustomFilterSubscriptions() = db.filterSubscriptionDao().deleteCustom()
+
+    suspend fun upsertWhitelistedDomain(domain: String, isTemporary: Boolean, note: String = "") {
+        val clean = domain.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore('/').removePrefix("www.")
+        if (clean.isBlank()) return
+        db.whitelistedDomainDao().upsert(WhitelistedDomainEntity(domain = clean, isTemporary = isTemporary, note = note))
+    }
+
+    suspend fun removeWhitelistedDomain(domain: String) = db.whitelistedDomainDao().deleteByDomain(domain.lowercase().removePrefix("www."))
+    suspend fun clearTemporaryWhitelist() = db.whitelistedDomainDao().clearTemporary()
+    suspend fun clearAllWhitelist() = db.whitelistedDomainDao().clearAll()
+
+    suspend fun loadPrivacyStats(): PrivacyStatsSnapshot {
+        val row = db.privacyStatsDao().get() ?: return PrivacyStatsSnapshot()
+        return PrivacyStatsSnapshot(
+            totalBlocked = row.totalBlocked,
+            adsBlocked = row.adsBlocked,
+            trackersBlocked = row.trackersBlocked,
+            analyticsBlocked = row.analyticsBlocked,
+            maliciousBlocked = row.maliciousBlocked,
+            socialBlocked = row.socialBlocked,
+            annoyancesBlocked = row.annoyancesBlocked,
+            cookieNoticesBlocked = row.cookieNoticesBlocked
+        )
+    }
+
+    suspend fun savePrivacyStats(snapshot: PrivacyStatsSnapshot) {
+        db.privacyStatsDao().upsert(
+            PrivacyStatsEntity(
+                id = 1,
+                totalBlocked = snapshot.totalBlocked,
+                adsBlocked = snapshot.adsBlocked,
+                trackersBlocked = snapshot.trackersBlocked,
+                analyticsBlocked = snapshot.analyticsBlocked,
+                maliciousBlocked = snapshot.maliciousBlocked,
+                socialBlocked = snapshot.socialBlocked,
+                annoyancesBlocked = snapshot.annoyancesBlocked,
+                cookieNoticesBlocked = snapshot.cookieNoticesBlocked,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun clearPrivacyStats() = db.privacyStatsDao().clear()
 }

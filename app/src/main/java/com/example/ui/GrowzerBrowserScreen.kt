@@ -62,15 +62,19 @@ import com.example.ui.components.GrowzerAddressBar
 import com.example.ui.components.GrowzerStartPage
 import com.example.ui.components.WebContextMenuOverlay
 import com.example.ui.components.WebViewContainer
+import com.example.ui.sheets.AdBlockSettingsSheet
 import com.example.ui.sheets.BlockRulesSheet
 import com.example.ui.sheets.BookmarksSheet
 import com.example.ui.sheets.ClearDataSheet
 import com.example.ui.sheets.CustomizeMenuSheet
 import com.example.ui.sheets.DownloadsSheet
+import com.example.ui.sheets.FilterListsSheet
 import com.example.ui.sheets.HistorySheet
 import com.example.ui.sheets.HomepageCustomizeSheet
 import com.example.ui.sheets.MarkedAdsSheet
 import com.example.ui.sheets.NetworkLogSheet
+import com.example.ui.sheets.PrivacyDashboardSheet
+import com.example.ui.sheets.PrivateDnsSheet
 import com.example.ui.sheets.QrScannerSheet
 import com.example.ui.sheets.ResourceInspectorSheet
 import com.example.ui.sheets.RuntimeInfoSheet
@@ -80,6 +84,7 @@ import com.example.ui.sheets.TabsSheet
 import com.example.ui.sheets.ToolsHubSheet
 import com.example.ui.sheets.UserAgentSheet
 import com.example.ui.sheets.ViewSourceSheet
+import com.example.ui.sheets.WhitelistSheet
 import com.example.ui.sheets.ZoomSheet
 import com.example.ui.theme.GrowzerThemeTokens
 import com.example.viewmodel.BrowserViewModel
@@ -489,7 +494,7 @@ fun GrowzerBrowserScreen(
 
             ActiveSheet.BLOCK_RULES -> BlockRulesSheet(
                 rules = state.adBlockRules,
-                builtInCount = viewModel.contentBlocker.ruleCount(),
+                builtInCount = viewModel.adBlockEngine.ruleCount(),
                 onAddRule = { pattern, scope, type -> viewModel.addCustomBlockRule(pattern, scope, type) },
                 onToggleRule = { id, en -> viewModel.setBlockRuleEnabled(id, en) },
                 onDeleteRule = { viewModel.deleteBlockRule(it) },
@@ -521,6 +526,64 @@ fun GrowzerBrowserScreen(
                 },
                 onRemove = { viewModel.removeMarkedAd(it) },
                 onClearAll = { viewModel.clearMarkedAds() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.PRIVACY_DASHBOARD -> PrivacyDashboardSheet(
+                dnsConfig = state.dnsConfig,
+                dnsStatus = state.dnsStatus,
+                adBlockConfig = state.adBlockConfig,
+                stats = state.privacyStats,
+                activeHost = activeTab?.domain.orEmpty(),
+                isCurrentSiteProtected = activeTab?.blockingDisabledForSite != true,
+                isCurrentSiteWhitelisted = activeTab?.domain?.let { viewModel.adBlockEngine.isSiteWhitelisted(it) } == true,
+                currentSiteBlockedCount = activeTab?.blockedCount ?: 0,
+                onApplyPreset = { viewModel.applyPrivacyPreset(it) },
+                onToggleCurrentSiteProtection = { viewModel.toggleCurrentSiteAdBlocking(temporary = false) },
+                onOpenSheet = { viewModel.openSheet(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.PRIVATE_DNS -> PrivateDnsSheet(
+                config = state.dnsConfig,
+                status = state.dnsStatus,
+                testResult = state.dnsTestResult,
+                isTesting = state.isTestingDns,
+                onUpdateConfig = { viewModel.updateDnsConfig(it) },
+                onTestConnection = { viewModel.testDnsConnection() },
+                onClearCache = { viewModel.clearDnsCache() },
+                onResetConfig = { viewModel.resetDnsConfig() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.AD_BLOCK_SETTINGS -> AdBlockSettingsSheet(
+                config = state.adBlockConfig,
+                stats = state.privacyStats,
+                onUpdateConfig = { viewModel.updateAdBlockConfig(it) },
+                onToggleCategory = { cat, en -> viewModel.toggleFilterCategory(cat, en) },
+                onUpdateAllFilters = { viewModel.updateAllFilterSubscriptions() },
+                onClearFilterCache = { viewModel.clearFilterCache() },
+                onResetSettings = { viewModel.resetAdBlockSettings() },
+                onOpenSheet = { viewModel.openSheet(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.FILTER_LISTS -> FilterListsSheet(
+                subscriptions = state.filterSubscriptions,
+                isUpdating = state.isUpdatingFilters,
+                onToggleSubscription = { id, en -> viewModel.toggleFilterSubscription(id, en) },
+                onUpdateSingle = { viewModel.updateSingleFilterSubscription(it) },
+                onUpdateAll = { viewModel.updateAllFilterSubscriptions() },
+                onAddCustom = { name, url, cat -> viewModel.addCustomFilterSubscription(name, url, cat) },
+                onDeleteCustom = { viewModel.deleteFilterSubscription(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.WHITELIST -> WhitelistSheet(
+                whitelisted = state.whitelistedDomains,
+                activeHost = activeTab?.domain.orEmpty(),
+                onAddDomain = { domain, temp -> viewModel.addWhitelistedDomain(domain, temp) },
+                onRemoveDomain = { viewModel.removeWhitelistedDomain(it) },
                 onClose = { viewModel.closeSheet() }
             )
 

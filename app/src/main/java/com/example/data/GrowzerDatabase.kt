@@ -18,9 +18,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AdBlockRuleEntity::class,
         SavedPageEntity::class,
         HomepageShortcutEntity::class,
-        MarkedAdEntity::class
+        MarkedAdEntity::class,
+        FilterSubscriptionEntity::class,
+        WhitelistedDomainEntity::class,
+        PrivacyStatsEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class GrowzerDatabase : RoomDatabase() {
@@ -34,6 +37,9 @@ abstract class GrowzerDatabase : RoomDatabase() {
     abstract fun savedPageDao(): SavedPageDao
     abstract fun homepageShortcutDao(): HomepageShortcutDao
     abstract fun markedAdDao(): MarkedAdDao
+    abstract fun filterSubscriptionDao(): FilterSubscriptionDao
+    abstract fun whitelistedDomainDao(): WhitelistedDomainDao
+    abstract fun privacyStatsDao(): PrivacyStatsDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -73,6 +79,56 @@ abstract class GrowzerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `filter_subscriptions` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `name` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        `isBuiltIn` INTEGER NOT NULL,
+                        `ruleCount` INTEGER NOT NULL,
+                        `duplicateCount` INTEGER NOT NULL,
+                        `lastUpdatedAt` INTEGER NOT NULL,
+                        `lastStatus` TEXT NOT NULL,
+                        `lastError` TEXT,
+                        `filePath` TEXT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `whitelisted_domains` (
+                        `domain` TEXT NOT NULL PRIMARY KEY,
+                        `isTemporary` INTEGER NOT NULL,
+                        `note` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `privacy_stats` (
+                        `id` INTEGER NOT NULL PRIMARY KEY,
+                        `totalBlocked` INTEGER NOT NULL,
+                        `adsBlocked` INTEGER NOT NULL,
+                        `trackersBlocked` INTEGER NOT NULL,
+                        `analyticsBlocked` INTEGER NOT NULL,
+                        `maliciousBlocked` INTEGER NOT NULL,
+                        `socialBlocked` INTEGER NOT NULL,
+                        `annoyancesBlocked` INTEGER NOT NULL,
+                        `cookieNoticesBlocked` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var instance: GrowzerDatabase? = null
 
@@ -83,7 +139,7 @@ abstract class GrowzerDatabase : RoomDatabase() {
                     GrowzerDatabase::class.java,
                     "growzer_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

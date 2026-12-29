@@ -372,19 +372,37 @@ fun BlockRulesSheet(
         var pattern by remember { mutableStateOf("") }
         var scope by remember { mutableStateOf("") }
         var isDomain by remember { mutableStateOf(true) }
+        val validation = remember(pattern, isDomain) {
+            if (isDomain) com.example.privacy.adblock.FilterRuleParser.validateCustomRule(pattern)
+            else com.example.privacy.adblock.FilterRuleParser.validateCustomRule("##${pattern.trim()}")
+        }
         AlertDialog(
             onDismissRequest = { showAdd = false },
-            title = { Text("Add Block Rule") },
+            title = { Text("Add Custom Filtering Rule") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = isDomain, onClick = { isDomain = true }, label = { Text("Domain") })
+                        FilterChip(selected = isDomain, onClick = { isDomain = true }, label = { Text("ABP / Domain") })
                         FilterChip(selected = !isDomain, onClick = { isDomain = false }, label = { Text("CSS Selector") })
                     }
                     OutlinedTextField(
                         value = pattern,
                         onValueChange = { pattern = it },
-                        label = { Text(if (isDomain) "e.g. ads.example.com" else "e.g. .banner-ad") },
+                        label = { Text(if (isDomain) "||ads.example.com^ or @@||site.com^" else ".banner-ad") },
+                        isError = pattern.isNotBlank() && !validation.isValid,
+                        supportingText = {
+                            if (pattern.isNotBlank()) {
+                                Text(
+                                    text = if (validation.isValid) validation.ruleSummary else (validation.errorMessage ?: "Invalid rule"),
+                                    color = if (validation.isValid) colors.accent else colors.danger
+                                )
+                            } else {
+                                Text(
+                                    text = "Supports ||domain^, @@exceptions, \$third-party, hosts, and ##.selector",
+                                    color = colors.textSecondary
+                                )
+                            }
+                        },
                         singleLine = true
                     )
                     OutlinedTextField(
@@ -396,16 +414,17 @@ fun BlockRulesSheet(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (pattern.isNotBlank()) {
+                TextButton(
+                    enabled = pattern.isNotBlank() && validation.isValid,
+                    onClick = {
                         onAddRule(
                             pattern,
                             scope,
                             if (isDomain) AdBlockRuleEntity.TYPE_DOMAIN else AdBlockRuleEntity.TYPE_CSS_SELECTOR
                         )
+                        showAdd = false
                     }
-                    showAdd = false
-                }) { Text("Save") }
+                ) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
         )

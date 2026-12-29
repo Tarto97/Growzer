@@ -9,6 +9,13 @@ import com.example.data.MarkedAdEntity
 import com.example.data.MenuConfigEntity
 import com.example.data.SavedPageEntity
 import com.example.data.SitePolicyEntity
+import com.example.data.FilterSubscriptionEntity
+import com.example.data.WhitelistedDomainEntity
+import com.example.privacy.adblock.AdBlockConfig
+import com.example.privacy.adblock.PrivacyStatsSnapshot
+import com.example.privacy.dns.DnsConfig
+import com.example.privacy.dns.DnsStatusSnapshot
+import com.example.privacy.dns.DnsTestResult
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
 import com.example.vendor.RuntimeEnvironmentReport
@@ -137,7 +144,12 @@ enum class ActiveSheet {
     BLOCK_RULES,
     RUNTIME_INFO,
     HOMEPAGE_CUSTOMIZE,
-    MARKED_ADS
+    MARKED_ADS,
+    PRIVACY_DASHBOARD,
+    PRIVATE_DNS,
+    AD_BLOCK_SETTINGS,
+    FILTER_LISTS,
+    WHITELIST
 }
 
 data class FindInPageState(
@@ -189,7 +201,16 @@ data class BrowserUiState(
     val markedAds: List<MarkedAdEntity> = emptyList(),
     val contextMenuTarget: ContextMenuTarget? = null,
     val elementInfoDialog: ElementInfoDialogState? = null,
-    val backgroundTabPulseCount: Int = 0
+    val backgroundTabPulseCount: Int = 0,
+    val dnsConfig: DnsConfig = DnsConfig(),
+    val dnsStatus: DnsStatusSnapshot = DnsStatusSnapshot(),
+    val dnsTestResult: DnsTestResult? = null,
+    val isTestingDns: Boolean = false,
+    val adBlockConfig: AdBlockConfig = AdBlockConfig(),
+    val filterSubscriptions: List<FilterSubscriptionEntity> = emptyList(),
+    val isUpdatingFilters: Boolean = false,
+    val whitelistedDomains: List<WhitelistedDomainEntity> = emptyList(),
+    val privacyStats: PrivacyStatsSnapshot = PrivacyStatsSnapshot()
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()

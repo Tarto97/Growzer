@@ -141,3 +141,48 @@ data class MarkedAdEntity(
     }
 }
 
+@Entity(tableName = "filter_subscriptions")
+data class FilterSubscriptionEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val url: String,
+    val category: String,
+    val description: String = "",
+    val enabled: Boolean = true,
+    val isBuiltIn: Boolean = false,
+    val ruleCount: Int = 0,
+    val duplicateCount: Int = 0,
+    val lastUpdatedAt: Long = 0L,
+    val lastStatus: String = STATUS_IDLE,
+    val lastError: String? = null,
+    val filePath: String? = null
+) {
+    companion object {
+        const val STATUS_IDLE = "IDLE"
+        const val STATUS_UPDATING = "UPDATING"
+        const val STATUS_OK = "OK"
+        const val STATUS_ERROR = "ERROR"
+    }
+}
+
+@Entity(tableName = "whitelisted_domains")
+data class WhitelistedDomainEntity(
+    @PrimaryKey val domain: String,
+    val isTemporary: Boolean = false,
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "privacy_stats")
+data class PrivacyStatsEntity(
+    @PrimaryKey val id: Int = 1,
+    val totalBlocked: Long = 0L,
+    val adsBlocked: Long = 0L,
+    val trackersBlocked: Long = 0L,
+    val analyticsBlocked: Long = 0L,
+    val maliciousBlocked: Long = 0L,
+    val socialBlocked: Long = 0L,
+    val annoyancesBlocked: Long = 0L,
+    val cookieNoticesBlocked: Long = 0L,
+    val updatedAt: Long = System.currentTimeMillis()
+)
