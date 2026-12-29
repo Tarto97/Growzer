@@ -1,0 +1,161 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.ui.theme.GrowzerThemeTokens
+
+@Composable
+fun BottomBrowserBar(
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    tabCount: Int,
+    isPrivate: Boolean,
+    isMenuOpen: Boolean,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onMenuToggle: () -> Unit,
+    onTabsClick: () -> Unit,
+    onHome: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = GrowzerThemeTokens.colors
+    val barBg = if (isPrivate) colors.incognitoBg else colors.bg
+    val borderColor = if (isPrivate) colors.incognitoBorder else colors.border
+    val accent = if (isPrivate) colors.incognitoAccent else colors.accent
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(barBg)
+            .navigationBarsPadding()
+    ) {
+        HorizontalDivider(color = borderColor.copy(alpha = 0.55f), thickness = 0.8.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBack,
+                enabled = canGoBack,
+                modifier = Modifier.testTag("nav_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = stringResource(R.string.cd_back),
+                    tint = colors.textPrimary,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .alpha(if (canGoBack) 1f else 0.35f)
+                )
+            }
+
+            IconButton(
+                onClick = onForward,
+                enabled = canGoForward,
+                modifier = Modifier.testTag("nav_forward_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                    contentDescription = stringResource(R.string.cd_forward),
+                    tint = colors.textPrimary,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .alpha(if (canGoForward) 1f else 0.35f)
+                )
+            }
+
+            // Center Floating Action Menu trigger
+            Surface(
+                color = if (isMenuOpen) accent.copy(alpha = 0.22f) else colors.surfaceSecondary,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isMenuOpen) accent else borderColor
+                ),
+                modifier = Modifier
+                    .clickable { onMenuToggle() }
+                    .testTag("floating_menu_trigger")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(width = 52.dp, height = 40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.GridView,
+                        contentDescription = stringResource(R.string.cd_menu),
+                        tint = if (isMenuOpen) accent else colors.textPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+
+            // Tab count button
+            IconButton(
+                onClick = onTabsClick,
+                modifier = Modifier.testTag("tabs_button")
+            ) {
+                Surface(
+                    color = colors.surface.copy(alpha = 0f),
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(1.6.dp, if (isPrivate) accent else colors.textPrimary),
+                    modifier = Modifier.size(23.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (tabCount > 99) "∞" else "$tabCount",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (isPrivate) accent else colors.textPrimary
+                        )
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = onHome,
+                modifier = Modifier.testTag("nav_home_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Home,
+                    contentDescription = stringResource(R.string.cd_home),
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}

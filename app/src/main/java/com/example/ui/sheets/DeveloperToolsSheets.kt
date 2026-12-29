@@ -1,0 +1,413 @@
+package com.example.ui.sheets
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.NetworkCheck
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.core.NetworkLogEntry
+import com.example.core.PageResourceInfo
+import com.example.data.AdBlockRuleEntity
+import com.example.ui.theme.GrowzerThemeTokens
+import com.example.ui.theme.JetBrainsMono
+
+@Composable
+fun ViewSourceSheet(
+    url: String,
+    source: String,
+    isLoading: Boolean,
+    onCopied: () -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = GrowzerThemeTokens.colors
+    val clipboard = LocalClipboardManager.current
+    GrowzerOverlayScreen(
+        title = "View Source",
+        subtitle = url,
+        onClose = onClose,
+        headerActions = {
+            if (source.isNotBlank()) {
+                IconButton(onClick = {
+                    clipboard.setText(AnnotatedString(source))
+                    onCopied()
+                }) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy HTML source", tint = colors.accent)
+                }
+            }
+        }
+    ) {
+        if (isLoading) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                CircularProgressIndicator(color = colors.accent)
+            }
+        } else {
+            SelectionContainer {
+                Text(
+                    text = source.ifBlank { "(Empty document)" },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = JetBrainsMono,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    ),
+                    color = colors.textPrimary,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ResourceInspectorSheet(
+    info: PageResourceInfo?,
+    isLoading: Boolean,
+    onClose: () -> Unit
+) {
+    val colors = GrowzerThemeTokens.colors
+    GrowzerOverlayScreen(
+        title = "Resource Inspector",
+        subtitle = info?.url ?: "Inspecting current DOM",
+        onClose = onClose
+    ) {
+        if (isLoading) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                CircularProgressIndicator(color = colors.accent)
+            }
+        } else if (info != null) {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    GrowzerCard {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Document Summary", style = MaterialTheme.typography.titleSmall, color = colors.accent)
+                            MetricRow("Protocol", info.protocol.ifBlank { "unknown" })
+                            MetricRow("Ready State", info.readyState.ifBlank { "unknown" })
+                            MetricRow("Load Time", "${info.loadTimeMs} ms")
+                            MetricRow("Transfer Size", "${info.estimatedTransferKb} KB")
+                            MetricRow("DOM Nodes", "${info.domElements}")
+                            MetricRow("Scripts / Styles", "${info.scriptCount} / ${info.stylesheetCount}")
+                            MetricRow("Images / Links / Iframes", "${info.imageCount} / ${info.linkCount} / ${info.iframeCount}")
+                        }
+                    }
+                }
+                item {
+                    GrowzerCard {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text("Active User-Agent", style = MaterialTheme.typography.titleSmall, color = colors.accent)
+                            Text(
+                                text = info.userAgent,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+                if (info.resources.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Performance Resource Entries (${info.resources.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textSecondary
+                        )
+                    }
+                    items(info.resources) { resLine ->
+                        GrowzerCard {
+                            Text(
+                                text = resLine,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                color = colors.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricRow(label: String, value: String) {
+    val colors = GrowzerThemeTokens.colors
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium),
+            color = colors.textPrimary
+        )
+    }
+}
+
+@Composable
+fun NetworkLogSheet(
+    entries: List<NetworkLogEntry>,
+    totalBlocked: Int,
+    onClear: () -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = GrowzerThemeTokens.colors
+    var onlyBlocked by remember { mutableStateOf(false) }
+    val filtered = remember(entries, onlyBlocked) {
+        if (onlyBlocked) entries.filter { it.isBlocked } else entries
+    }
+
+    GrowzerOverlayScreen(
+        title = "Network Log",
+        subtitle = "${entries.size} captured · $totalBlocked blocked total",
+        onClose = onClose,
+        headerActions = {
+            if (entries.isNotEmpty()) {
+                IconButton(onClick = onClear) {
+                    Icon(Icons.Outlined.DeleteSweep, contentDescription = "Clear network log", tint = colors.danger)
+                }
+            }
+        }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = !onlyBlocked,
+                onClick = { onlyBlocked = false },
+                label = { Text("All (${entries.size})") }
+            )
+            FilterChip(
+                selected = onlyBlocked,
+                onClick = { onlyBlocked = true },
+                label = { Text("Blocked (${entries.count { it.isBlocked }})") }
+            )
+        }
+        if (filtered.isEmpty()) {
+            GrowzerEmptyState(
+                icon = Icons.Outlined.NetworkCheck,
+                title = "No Network Requests",
+                description = "Load any webpage to inspect live intercepted requests and tracker blocks."
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(filtered, key = { it.id }) { entry ->
+                    GrowzerCard {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    color = if (entry.isBlocked) colors.danger.copy(alpha = 0.18f) else colors.accent.copy(alpha = 0.15f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = if (entry.isBlocked) "BLOCKED" else entry.resourceType,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (entry.isBlocked) colors.danger else colors.accent,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = entry.host,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = entry.url,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                color = colors.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!entry.reason.isNullOrBlank()) {
+                                Text(
+                                    text = entry.reason,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.danger
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BlockRulesSheet(
+    rules: List<AdBlockRuleEntity>,
+    builtInCount: Int,
+    onAddRule: (String, String, String) -> Unit,
+    onToggleRule: (Long, Boolean) -> Unit,
+    onDeleteRule: (Long) -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = GrowzerThemeTokens.colors
+    var showAdd by remember { mutableStateOf(false) }
+    GrowzerOverlayScreen(
+        title = "Content Block Rules",
+        subtitle = "$builtInCount total active filters",
+        onClose = onClose,
+        headerActions = {
+            IconButton(onClick = { showAdd = true }) {
+                Icon(Icons.Outlined.Add, contentDescription = "Add rule", tint = colors.accent)
+            }
+        }
+    ) {
+        if (rules.isEmpty()) {
+            GrowzerEmptyState(
+                icon = Icons.Outlined.Shield,
+                title = "No Custom Rules",
+                description = "Use 'Mark Ad' in the floating menu or tap + to add custom domain or CSS hiding rules."
+            )
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(rules, key = { it.id }) { rule ->
+                    GrowzerCard {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = rule.pattern,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${rule.ruleType} · ${rule.hostScope.ifBlank { "Global" }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = rule.enabled,
+                                onCheckedChange = { onToggleRule(rule.id, it) }
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            IconButton(onClick = { onDeleteRule(rule.id) }) {
+                                Icon(Icons.Outlined.Delete, contentDescription = "Delete", tint = colors.danger, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAdd) {
+        var pattern by remember { mutableStateOf("") }
+        var scope by remember { mutableStateOf("") }
+        var isDomain by remember { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { showAdd = false },
+            title = { Text("Add Block Rule") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = isDomain, onClick = { isDomain = true }, label = { Text("Domain") })
+                        FilterChip(selected = !isDomain, onClick = { isDomain = false }, label = { Text("CSS Selector") })
+                    }
+                    OutlinedTextField(
+                        value = pattern,
+                        onValueChange = { pattern = it },
+                        label = { Text(if (isDomain) "e.g. ads.example.com" else "e.g. .banner-ad") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = scope,
+                        onValueChange = { scope = it },
+                        label = { Text("Site scope (optional)") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (pattern.isNotBlank()) {
+                        onAddRule(
+                            pattern,
+                            scope,
+                            if (isDomain) AdBlockRuleEntity.TYPE_DOMAIN else AdBlockRuleEntity.TYPE_CSS_SELECTOR
+                        )
+                    }
+                    showAdd = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Cancel") } }
+        )
+    }
+}

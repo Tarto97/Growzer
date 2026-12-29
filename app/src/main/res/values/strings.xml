@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">Growzer</string>
+    <string name="tagline">Grow Together</string>
+    <string name="tagline_meaning">Tumbuh Bersama</string>
+    <string name="cd_growzer_logo">Growzer Browser logo</string>
+    <string name="cd_security_secure">Secure HTTPS connection</string>
+    <string name="cd_security_insecure">Not secure HTTP connection</string>
+    <string name="cd_security_local">Growzer internal page</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_forward">Navigate forward</string>
+    <string name="cd_reload">Reload page</string>
+    <string name="cd_stop">Stop loading</string>
+    <string name="cd_home">Go to home page</string>
+    <string name="cd_menu">Open Growzer action menu</string>
+    <string name="cd_tabs">Open tabs</string>
+    <string name="cd_clear_url">Clear address</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_search">Search</string>
+    <string name="cd_new_tab">New tab</string>
+    <string name="cd_private_badge">Incognito mode active</string>
+    <string name="cd_blocking_shield">Content blocker</string>
+    <string name="cd_bookmark_toggle">Toggle bookmark</string>
+    <string name="cd_share">Share page</string>
+    <string name="cd_delete">Delete</string>
+    <string name="cd_edit">Edit</string>
+    <string name="cd_duplicate_tab">Duplicate tab</string>
+    <string name="cd_move_up">Move up</string>
+    <string name="cd_move_down">Move down</string>
+    <string name="cd_drag_handle">Reorder item</string>
+    <string name="address_placeholder">Search or enter address</string>
+    <string name="runtime_missing_title">Android System WebView Unavailable</string>
+    <string name="runtime_missing_body">Growzer uses the operating system\'s native WebView runtime instead of bundling its own rendering engine. Install or enable Android System WebView from Google Play to browse the web.</string>
+    <string name="incognito_banner">Incognito session · History and cookies cleared on close</string>
+</resources>

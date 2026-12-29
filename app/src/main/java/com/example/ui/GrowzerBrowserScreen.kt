@@ -1,0 +1,529 @@
+package com.example.ui
+
+import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.ActiveSheet
+import com.example.menu.MenuRegistry
+import com.example.ui.components.BottomBrowserBar
+import com.example.ui.components.DesktopTabStrip
+import com.example.ui.components.FloatingActionMenuOverlay
+import com.example.ui.components.GrowzerAddressBar
+import com.example.ui.components.GrowzerStartPage
+import com.example.ui.components.WebViewContainer
+import com.example.ui.sheets.BlockRulesSheet
+import com.example.ui.sheets.BookmarksSheet
+import com.example.ui.sheets.ClearDataSheet
+import com.example.ui.sheets.CustomizeMenuSheet
+import com.example.ui.sheets.DownloadsSheet
+import com.example.ui.sheets.HistorySheet
+import com.example.ui.sheets.NetworkLogSheet
+import com.example.ui.sheets.QrScannerSheet
+import com.example.ui.sheets.ResourceInspectorSheet
+import com.example.ui.sheets.RuntimeInfoSheet
+import com.example.ui.sheets.SavedPagesSheet
+import com.example.ui.sheets.SettingsSheet
+import com.example.ui.sheets.TabsSheet
+import com.example.ui.sheets.ToolsHubSheet
+import com.example.ui.sheets.UserAgentSheet
+import com.example.ui.sheets.ViewSourceSheet
+import com.example.ui.sheets.ZoomSheet
+import com.example.ui.theme.GrowzerThemeTokens
+import com.example.viewmodel.BrowserViewModel
+import kotlinx.coroutines.launch
+
+@Composable
+fun GrowzerBrowserScreen(
+    viewModel: BrowserViewModel
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = GrowzerThemeTokens.colors
+    val context = LocalContext.current
+    val activity = context as Activity
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val activeTab = state.activeTab
+    val isPrivate = activeTab?.isPrivate == true
+    val menuPages = remember(state) { MenuRegistry.resolvePages(state) }
+
+    LaunchedEffect(state.statusMessage) {
+        val msg = state.statusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatusMessage()
+        }
+    }
+
+    // Proper Back Navigation across overlays, menus, fullscreen, find-in-page, and WebView history
+    BackHandler(enabled = true) {
+        when {
+            state.activeSheet != ActiveSheet.NONE -> viewModel.closeSheet()
+            state.isFloatingMenuOpen -> viewModel.dismissFloatingMenu()
+            state.isAddressBarFocused -> viewModel.setAddressBarFocus(false)
+            state.findInPage.isActive -> viewModel.closeFindInPage()
+            state.isFullScreen -> viewModel.executeMenuAction("full_screen", activity)
+            viewModel.goBack() -> Unit
+            else -> activity.finish()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (isPrivate) colors.incognitoBg else colors.bg)
+    ) {
+        val isExpanded = maxWidth >= 600.dp
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Chrome (hidden in immersive full screen)
+            AnimatedVisibility(visible = !state.isFullScreen) {
+                Column(modifier = Modifier.statusBarsPadding()) {
+                    if (isExpanded && state.tabs.isNotEmpty()) {
+                        DesktopTabStrip(
+                            tabs = state.tabs,
+                            activeTabId = state.activeTabId,
+                            onSelectTab = { viewModel.selectTab(it) },
+                            onCloseTab = { viewModel.closeTab(it) },
+                            onNewTab = { viewModel.createNewTab(isPrivate = false) }
+                        )
+                    }
+
+                    GrowzerAddressBar(
+                        tab = activeTab,
+                        isFocused = state.isAddressBarFocused,
+                        draft = state.addressBarDraft,
+                        isPrivate = isPrivate,
+                        bookmarks = state.bookmarks,
+                        history = state.history,
+                        searchEngineName = state.settings.searchEngine.label,
+                        onFocusRequested = {
+                            val currentUrl = if (activeTab?.isHome != false) "" else activeTab.url
+                            viewModel.setAddressBarFocus(true, currentUrl)
+                        },
+                        onDraftChange = { viewModel.updateAddressBarDraft(it) },
+                        onSubmit = { viewModel.navigateToInput(it) },
+                        onCancelFocus = { viewModel.setAddressBarFocus(false) },
+                        onReloadOrStop = { viewModel.reloadOrStop() },
+                        onOpenNetworkLog = { viewModel.openSheet(ActiveSheet.NETWORK_LOG) }
+                    )
+
+                    // Find in page bar
+                    AnimatedVisibility(visible = state.findInPage.isActive) {
+                        Surface(
+                            color = colors.surface,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = state.findInPage.query,
+                                    onValueChange = { viewModel.findInPage(it) },
+                                    placeholder = { Text("Find in page") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (state.findInPage.totalMatches > 0) {
+                                        "${state.findInPage.activeMatchOrdinal + 1}/${state.findInPage.totalMatches}"
+                                    } else "0/0",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                                IconButton(onClick = { viewModel.findNext(false) }) {
+                                    Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous match")
+                                }
+                                IconButton(onClick = { viewModel.findNext(true) }) {
+                                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next match")
+                                }
+                                IconButton(onClick = { viewModel.closeFindInPage() }) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Close find")
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Element Picker banner
+                    AnimatedVisibility(visible = state.isElementPickerActive) {
+                        Surface(
+                            color = colors.warning.copy(alpha = 0.2f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "Tap any webpage element to hide & save a block rule.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.warning,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { viewModel.executeMenuAction("mark_as_ad", activity) }) {
+                                    Text("Cancel", color = colors.warning)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main Viewport — Runtime Check or Start Page or Native Android System WebView
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (state.runtimeReport?.isRuntimeAvailable == false && activeTab?.isHome == false) {
+                    RuntimeUnavailableView(
+                        message = state.runtimeReport?.missingDependencyMessage
+                            ?: "Android System WebView is unavailable on this device."
+                    )
+                } else if (activeTab == null || activeTab.isHome) {
+                    GrowzerStartPage(
+                        isPrivate = isPrivate,
+                        searchEngine = state.settings.searchEngine,
+                        bookmarks = state.bookmarks,
+                        history = state.history,
+                        totalBlocked = state.totalBlockedRequests,
+                        runtimeReport = state.runtimeReport,
+                        onSearchTap = { viewModel.setAddressBarFocus(true, "") },
+                        onOpenUrl = { viewModel.navigateToInput(it) },
+                        onScanQr = { viewModel.openSheet(ActiveSheet.QR_SCANNER) },
+                        onOpenRuntimeInfo = { viewModel.openSheet(ActiveSheet.RUNTIME_INFO) }
+                    )
+                } else {
+                    WebViewContainer(
+                        tab = activeTab,
+                        viewModel = viewModel
+                    )
+                }
+
+                // Exit Full Screen Floating Chip
+                if (state.isFullScreen) {
+                    Surface(
+                        color = colors.surface.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(16.dp)
+                    ) {
+                        IconButton(onClick = { viewModel.executeMenuAction("full_screen", activity) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.FullscreenExit,
+                                contentDescription = "Exit full screen",
+                                tint = colors.accent
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Minimal Bottom Navigation Bar (hidden in full screen)
+            AnimatedVisibility(visible = !state.isFullScreen) {
+                BottomBrowserBar(
+                    canGoBack = activeTab?.canGoBack == true || activeTab?.isHome == false,
+                    canGoForward = activeTab?.canGoForward == true,
+                    tabCount = state.tabs.size,
+                    isPrivate = isPrivate,
+                    isMenuOpen = state.isFloatingMenuOpen,
+                    onBack = { viewModel.goBack() },
+                    onForward = { viewModel.goForward() },
+                    onMenuToggle = { viewModel.toggleFloatingMenu() },
+                    onTabsClick = { viewModel.openSheet(ActiveSheet.TABS) },
+                    onHome = { viewModel.goHome() }
+                )
+            }
+        }
+
+        // Signature Floating 3-Page × 5×2 Action Menu Overlay
+        FloatingActionMenuOverlay(
+            visible = state.isFloatingMenuOpen,
+            pages = menuPages,
+            currentPage = state.floatingMenuPage,
+            isPrivate = isPrivate,
+            onPageChange = { viewModel.setFloatingMenuPage(it) },
+            onActionClick = { action ->
+                if (action.isEnabled) {
+                    viewModel.executeMenuAction(action.definition.id, activity)
+                } else {
+                    viewModel.dismissFloatingMenu()
+                    viewModel.showStatus(action.disabledReason ?: "Action unavailable")
+                }
+            },
+            onDismiss = { viewModel.dismissFloatingMenu() }
+        )
+
+        // Overlay Screens / Sheets
+        when (state.activeSheet) {
+            ActiveSheet.TABS -> TabsSheet(
+                tabs = state.tabs,
+                activeTabId = state.activeTabId,
+                closedCount = state.closedTabsStack.size,
+                onSelectTab = { viewModel.selectTab(it) },
+                onCloseTab = { viewModel.closeTab(it) },
+                onDuplicateTab = { viewModel.duplicateTab(it) },
+                onNewTab = { priv -> viewModel.createNewTab(isPrivate = priv) },
+                onRestoreClosed = { viewModel.restoreLastClosedTab() },
+                onCloseAllPrivate = { viewModel.closeAllPrivateTabs() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.BOOKMARKS -> BookmarksSheet(
+                bookmarks = state.bookmarks,
+                onOpenUrl = { url ->
+                    viewModel.navigateToInput(url)
+                    viewModel.closeSheet()
+                },
+                onAddOrUpdate = { viewModel.addOrUpdateBookmark(it) },
+                onDelete = { viewModel.deleteBookmark(it) },
+                onExportJson = {
+                    scope.launch {
+                        val json = viewModel.repository.exportBookmarksJson(state.bookmarks)
+                        clipboard.setText(AnnotatedString(json))
+                        viewModel.showStatus("Bookmarks JSON copied to clipboard")
+                    }
+                },
+                onImportJson = { raw ->
+                    scope.launch {
+                        try {
+                            val count = viewModel.repository.importBookmarksJson(raw)
+                            viewModel.showStatus("Imported $count bookmarks")
+                        } catch (_: Exception) {
+                            viewModel.showStatus("Invalid bookmarks JSON format")
+                        }
+                    }
+                },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.HISTORY -> HistorySheet(
+                history = state.history,
+                onOpenUrl = { url ->
+                    viewModel.navigateToInput(url)
+                    viewModel.closeSheet()
+                },
+                onDeleteItem = { viewModel.deleteHistoryItem(it) },
+                onClearAll = { viewModel.clearHistory() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.DOWNLOADS -> DownloadsSheet(
+                downloads = state.downloads,
+                onPause = { viewModel.pauseDownload(it) },
+                onResume = { viewModel.resumeDownload(it) },
+                onCancel = { viewModel.cancelDownload(it) },
+                onOpen = { viewModel.openDownload(it) },
+                onDelete = { viewModel.deleteDownload(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.SAVED_PAGES -> SavedPagesSheet(
+                pages = state.savedPages,
+                onOpen = { viewModel.openSavedPage(it) },
+                onDelete = { viewModel.deleteSavedPage(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.SETTINGS -> SettingsSheet(
+                settings = state.settings,
+                runtimeReport = state.runtimeReport,
+                onThemeChange = { viewModel.setThemeMode(it) },
+                onAccentChange = { viewModel.setAccentPreset(it) },
+                onSearchEngineChange = { viewModel.setSearchEngine(it) },
+                onUpdateSettings = { viewModel.updateSettings(it) },
+                onOpenSheet = { viewModel.openSheet(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.TOOLS -> ToolsHubSheet(
+                totalBlocked = state.totalBlockedRequests,
+                builtInRules = viewModel.contentBlocker.ruleCount(),
+                onOpenSheet = { viewModel.openSheet(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.VIEW_SOURCE -> ViewSourceSheet(
+                url = activeTab?.url ?: "",
+                source = state.pageSource,
+                isLoading = state.isLoadingSource,
+                onCopied = { viewModel.showStatus("HTML source copied") },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.RESOURCE_INSPECTOR -> ResourceInspectorSheet(
+                info = state.resourceInfo,
+                isLoading = state.isLoadingResources,
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.NETWORK_LOG -> NetworkLogSheet(
+                entries = state.networkLog,
+                totalBlocked = state.totalBlockedRequests,
+                onClear = { viewModel.clearNetworkLog() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.USER_AGENT -> UserAgentSheet(
+                currentCustomUa = activeTab?.customUserAgent,
+                onApply = { viewModel.applyUserAgent(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.ZOOM -> ZoomSheet(
+                currentZoomPercent = activeTab?.zoomPercent ?: 100,
+                onZoomChange = { viewModel.setZoomPercent(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.CLEAR_DATA -> ClearDataSheet(
+                onClear = { h, c, ca, p -> viewModel.clearSelectedData(h, c, ca, p) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.CUSTOMIZE_MENU -> CustomizeMenuSheet(
+                savedConfigs = state.menuConfigs,
+                onSave = { viewModel.saveMenuCustomization(it) },
+                onReset = { viewModel.resetMenuCustomization() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.QR_SCANNER -> QrScannerSheet(
+                onResult = { decoded ->
+                    viewModel.closeSheet()
+                    viewModel.navigateToInput(decoded)
+                    viewModel.showStatus("QR scanned")
+                },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.BLOCK_RULES -> BlockRulesSheet(
+                rules = state.adBlockRules,
+                builtInCount = viewModel.contentBlocker.ruleCount(),
+                onAddRule = { pattern, scope, type -> viewModel.addCustomBlockRule(pattern, scope, type) },
+                onToggleRule = { id, en -> viewModel.setBlockRuleEnabled(id, en) },
+                onDeleteRule = { viewModel.deleteBlockRule(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.RUNTIME_INFO -> RuntimeInfoSheet(
+                report = state.runtimeReport,
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.NONE -> Unit
+        }
+
+        // SSL Certificate Error Security Prompt
+        state.sslPrompt?.let { prompt ->
+            AlertDialog(
+                onDismissRequest = { viewModel.respondToSslPrompt(false) },
+                icon = { Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = colors.danger) },
+                title = { Text("Security Warning") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "This connection is not private.",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.danger
+                        )
+                        Text(prompt.errorDescription, style = MaterialTheme.typography.bodySmall)
+                        Text(prompt.url, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.respondToSslPrompt(false) }) {
+                        Text("Back to Safety", color = colors.accent)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.respondToSslPrompt(true) }) {
+                        Text("Proceed Anyway", color = colors.danger)
+                    }
+                }
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 68.dp, start = 16.dp, end = 16.dp)
+        )
+    }
+}
+
+@Composable
+private fun RuntimeUnavailableView(message: String) {
+    val colors = GrowzerThemeTokens.colors
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = colors.warning, modifier = Modifier.size(48.dp))
+            Text("Android System WebView Unavailable", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary, textAlign = TextAlign.Center)
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, textAlign = TextAlign.Center)
+        }
+    }
+}

@@ -1,0 +1,109 @@
+package com.example.data
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "bookmarks",
+    indices = [Index(value = ["url"], unique = true)]
+)
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val url: String,
+    val folder: String = "General",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "history",
+    indices = [Index(value = ["visitedAt"])]
+)
+data class HistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val url: String,
+    val visitedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "saved_tabs")
+data class SavedTabEntity(
+    @PrimaryKey val id: String,
+    val url: String,
+    val title: String,
+    val isDesktopMode: Boolean = false,
+    val showImages: Boolean = true,
+    val zoomPercent: Int = 100,
+    val sortOrder: Int = 0,
+    val isActive: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "downloads")
+data class DownloadEntity(
+    @PrimaryKey val id: String,
+    val fileName: String,
+    val url: String,
+    val localPath: String,
+    val mimeType: String,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val status: String = STATUS_QUEUED,
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        const val STATUS_QUEUED = "QUEUED"
+        const val STATUS_DOWNLOADING = "DOWNLOADING"
+        const val STATUS_PAUSED = "PAUSED"
+        const val STATUS_COMPLETED = "COMPLETED"
+        const val STATUS_FAILED = "FAILED"
+        const val STATUS_CANCELLED = "CANCELLED"
+    }
+}
+
+@Entity(tableName = "menu_config")
+data class MenuConfigEntity(
+    @PrimaryKey val actionId: String,
+    val pageIndex: Int,
+    val positionIndex: Int,
+    val isVisible: Boolean = true
+)
+
+@Entity(tableName = "site_policies")
+data class SitePolicyEntity(
+    @PrimaryKey val host: String,
+    val blockingEnabled: Boolean = true,
+    val javaScriptEnabled: Boolean = true,
+    val imagesEnabled: Boolean = true,
+    val desktopMode: Boolean = false,
+    val userAgentOverride: String? = null,
+    val allowPopups: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "ad_block_rules")
+data class AdBlockRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val pattern: String,
+    val hostScope: String = "",
+    val ruleType: String = TYPE_CSS_SELECTOR,
+    val enabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        const val TYPE_DOMAIN = "DOMAIN"
+        const val TYPE_CSS_SELECTOR = "CSS_SELECTOR"
+    }
+}
+
+@Entity(tableName = "saved_pages")
+data class SavedPageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val url: String,
+    val filePath: String,
+    val sizeBytes: Long = 0L,
+    val savedAt: Long = System.currentTimeMillis()
+)

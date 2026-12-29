@@ -1,0 +1,138 @@
+package com.example.data
+
+import com.example.core.BrowserSettings
+import com.example.core.BrowserTab
+import kotlinx.coroutines.flow.Flow
+import org.json.JSONArray
+import org.json.JSONObject
+
+class GrowzerRepository(
+    private val db: GrowzerDatabase,
+    private val settingsStore: SettingsStore
+) {
+    val bookmarks: Flow<List<BookmarkEntity>> = db.bookmarkDao().observeAll()
+    val history: Flow<List<HistoryEntity>> = db.historyDao().observeAll()
+    val downloads: Flow<List<DownloadEntity>> = db.downloadDao().observeAll()
+    val savedPages: Flow<List<SavedPageEntity>> = db.savedPageDao().observeAll()
+    val menuConfigs: Flow<List<MenuConfigEntity>> = db.menuConfigDao().observeAll()
+    val sitePolicies: Flow<List<SitePolicyEntity>> = db.sitePolicyDao().observeAll()
+    val adBlockRules: Flow<List<AdBlockRuleEntity>> = db.adBlockRuleDao().observeAll()
+    val settings: Flow<BrowserSettings> = settingsStore.settingsFlow
+
+    suspend fun seedDefaultBookmarksIfEmpty() {
+        if (db.bookmarkDao().count() == 0) {
+            db.bookmarkDao().upsertAll(
+                listOf(
+                    BookmarkEntity(title = "Wikipedia", url = "https://www.wikipedia.org", folder = "Knowledge"),
+                    BookmarkEntity(title = "DuckDuckGo", url = "https://duckduckgo.com", folder = "Search"),
+                    BookmarkEntity(title = "MDN Web Docs", url = "https://developer.mozilla.org", folder = "Dev"),
+                    BookmarkEntity(title = "GitHub", url = "https://github.com", folder = "Dev"),
+                    BookmarkEntity(title = "Rust Lang", url = "https://www.rust-lang.org", folder = "Dev"),
+                    BookmarkEntity(title = "Hacker News", url = "https://news.ycombinator.com", folder = "Reading")
+                )
+            )
+        }
+    }
+
+    suspend fun addOrUpdateBookmark(bookmark: BookmarkEntity) = db.bookmarkDao().upsert(bookmark)
+    suspend fun updateBookmark(bookmark: BookmarkEntity) = db.bookmarkDao().update(bookmark)
+    suspend fun deleteBookmarkById(id: Long) = db.bookmarkDao().deleteById(id)
+    suspend fun deleteBookmarkByUrl(url: String) = db.bookmarkDao().deleteByUrl(url)
+
+    suspend fun exportBookmarksJson(bookmarks: List<BookmarkEntity>): String {
+        val array = JSONArray()
+        bookmarks.forEach { b ->
+            array.put(
+                JSONObject().apply {
+                    put("title", b.title)
+                    put("url", b.url)
+                    put("folder", b.folder)
+                    put("createdAt", b.createdAt)
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("browser", "Growzer")
+            put("version", 1)
+            put("bookmarks", array)
+        }.toString(2)
+    }
+
+    suspend fun importBookmarksJson(json: String): Int {
+        val root = JSONObject(json)
+        val arr = root.getJSONArray("bookmarks")
+        val list = mutableListOf<BookmarkEntity>()
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            val url = item.optString("url").trim()
+            val title = item.optString("title").ifBlank { url }
+            val folder = item.optString("folder").ifBlank { "Imported" }
+            if (url.startsWith("http://") || url.startsWith("https://")) {
+                list.add(BookmarkEntity(title = title, url = url, folder = folder))
+            }
+        }
+        if (list.isNotEmpty()) db.bookmarkDao().upsertAll(list)
+        return list.size
+    }
+
+    suspend fun recordHistory(title: String, url: String) {
+        if (url.isBlank() || url.startsWith("growzer://") || url == "about:blank") return
+        db.historyDao().insert(
+            HistoryEntity(
+                title = title.ifBlank { url },
+                url = url,
+                visitedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun deleteHistoryItem(id: Long) = db.historyDao().deleteById(id)
+    suspend fun clearHistory() = db.historyDao().clearAll()
+
+    suspend fun loadSavedTabs(): List<SavedTabEntity> = db.savedTabDao().getAll()
+
+    suspend fun saveNonPrivateTabs(tabs: List<BrowserTab>, activeTabId: String) {
+        val regularTabs = tabs.filter { !it.isPrivate }
+        db.savedTabDao().clearAll()
+        if (regularTabs.isNotEmpty()) {
+            db.savedTabDao().upsertAll(
+                regularTabs.mapIndexed { idx, tab ->
+                    SavedTabEntity(
+                        id = tab.id,
+                        url = tab.url,
+                        title = tab.title,
+                        isDesktopMode = tab.isDesktopMode,
+                        showImages = tab.showImages,
+                        zoomPercent = tab.zoomPercent,
+                        sortOrder = idx,
+                        isActive = tab.id == activeTabId,
+                        updatedAt = tab.updatedAt
+                    )
+                }
+            )
+        }
+    }
+
+    suspend fun upsertDownload(download: DownloadEntity) = db.downloadDao().upsert(download)
+    suspend fun updateDownloadProgress(id: String, status: String, bytes: Long, total: Long, error: String? = null) =
+        db.downloadDao().updateProgress(id, status, bytes, total, error)
+    suspend fun deleteDownload(id: String) = db.downloadDao().deleteById(id)
+    suspend fun clearFinishedDownloads() = db.downloadDao().clearFinished()
+
+    suspend fun saveMenuConfigs(items: List<MenuConfigEntity>) = db.menuConfigDao().upsertAll(items)
+    suspend fun resetMenuConfigs() = db.menuConfigDao().clearAll()
+
+    suspend fun upsertSitePolicy(policy: SitePolicyEntity) = db.sitePolicyDao().upsert(policy)
+    suspend fun deleteSitePolicy(host: String) = db.sitePolicyDao().deleteByHost(host)
+    suspend fun clearSitePolicies() = db.sitePolicyDao().clearAll()
+
+    suspend fun addAdBlockRule(rule: AdBlockRuleEntity) = db.adBlockRuleDao().insert(rule)
+    suspend fun setAdBlockRuleEnabled(id: Long, enabled: Boolean) = db.adBlockRuleDao().setEnabled(id, enabled)
+    suspend fun deleteAdBlockRule(id: Long) = db.adBlockRuleDao().deleteById(id)
+    suspend fun clearAdBlockRules() = db.adBlockRuleDao().clearAll()
+
+    suspend fun addSavedPage(page: SavedPageEntity) = db.savedPageDao().insert(page)
+    suspend fun deleteSavedPage(id: Long) = db.savedPageDao().deleteById(id)
+
+    suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) = settingsStore.update(transform)
+}
