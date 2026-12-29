@@ -19,13 +19,17 @@ on:
         default: false
         type: boolean
       run_unit_tests:
-        description: 'Run unit tests before packaging'
+        description: 'Run unit tests (Private DNS, Ad Blocking, Homepage & Context Menu)'
         required: false
-        default: false
+        default: true
         type: boolean
 
 permissions:
   contents: write
+
+concurrency:
+  group: android-apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   build-apk:
@@ -44,6 +48,7 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK & install required platform
+        shell: bash
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           mkdir -p "$SDK_ROOT"
@@ -76,24 +81,34 @@ jobs:
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
 
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          # Accept licenses without failing on SIGPIPE from `yes`
+          (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platform-tools" || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "build-tools;36.0.0" || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "build-tools;37.0.0" || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-37" || \
             "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-37.0" || true
 
+          echo "Installed Android SDK platforms:"
+          ls -1 "$SDK_ROOT/platforms" || true
+          echo "Installed Android SDK build-tools:"
+          ls -1 "$SDK_ROOT/build-tools" || true
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Ensure environment file and Gradle wrapper permissions
+        shell: bash
         run: |
           chmod +x ./gradlew
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
+          rm -f local.properties
 
       - name: Prepare debug keystore
+        shell: bash
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -111,17 +126,30 @@ jobs:
             fi
           fi
 
-      - name: Run unit tests (optional)
-        if: ${{ inputs.run_unit_tests == true }}
+      - name: Run unit tests (Private DNS, Ad Blocking & Browser Features)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_unit_tests != false }}
         run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Upload unit test report
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.run_unit_tests != false) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrowzerBrowser-unit-test-results
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          retention-days: 14
+          if-no-files-found: ignore
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Rename Debug APK artifact
+      - name: Package Debug APK and checksum
+        shell: bash
         run: |
           mkdir -p build-artifacts
           cp app/build/outputs/apk/debug/app-debug.apk build-artifacts/GrowzerBrowser-debug.apk
+          (cd build-artifacts && sha256sum GrowzerBrowser-debug.apk > GrowzerBrowser-debug.apk.sha256)
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -137,6 +165,7 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "can_sign=true" >> "$GITHUB_OUTPUT"
@@ -153,12 +182,18 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        shell: bash
         run: |
           echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
           ./gradlew :app:assembleRelease --stacktrace
           mkdir -p build-artifacts
           cp app/build/outputs/apk/release/app-release.apk build-artifacts/GrowzerBrowser-release.apk
-          rm -f "$KEYSTORE_PATH"
+          (cd build-artifacts && sha256sum GrowzerBrowser-release.apk > GrowzerBrowser-release.apk.sha256)
+
+      - name: Clean up temporary release keystore
+        if: always()
+        shell: bash
+        run: rm -f "${{ github.workspace }}/my-upload-key.jks"
 
       - name: Upload Release APK
         if: >-
@@ -171,9 +206,60 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Attach APKs to GitHub Release (on v* tags)
+      - name: Write build summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Growzer Browser Android Build Summary"
+            echo ""
+            echo "### Included Features"
+            echo "- Built-in Private DNS (DoH RFC 8484, DoT RFC 7858, strict TLS & system fallback)"
+            echo "- Modular Ad Blocking Engine (9 categories, ABP/AdGuard/hosts subset, cosmetic filtering)"
+            echo "- Unified Privacy Dashboard with protection presets & per-site controls"
+            echo "- Room database v3 migration (\`filter_subscriptions\`, \`whitelisted_domains\`, \`privacy_stats\`)"
+            echo "- Customizable Homepage / Dashboard & Advanced Long-Press Context Menu"
+            echo ""
+            if ls app/build/test-results/testDebugUnitTest/TEST-*.xml >/dev/null 2>&1; then
+              echo "### Unit Test Results"
+              python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          total = failures = errors = skipped = 0
+          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              root = ET.parse(path).getroot()
+              t = int(root.attrib.get("tests", 0))
+              f = int(root.attrib.get("failures", 0))
+              e = int(root.attrib.get("errors", 0))
+              s = int(root.attrib.get("skipped", 0))
+              total += t; failures += f; errors += e; skipped += s
+              print(f"- `{root.attrib.get('name', path)}`: {t} tests, {f} failures, {e} errors, {s} skipped")
+          print(f"- **Total**: {total} tests ({failures} failures, {errors} errors, {skipped} skipped)")
+          PY
+              echo ""
+            fi
+            if [ -f build-artifacts/GrowzerBrowser-debug.apk ]; then
+              DEBUG_SIZE="$(du -h build-artifacts/GrowzerBrowser-debug.apk | cut -f1)"
+              DEBUG_SHA="$(cut -d' ' -f1 build-artifacts/GrowzerBrowser-debug.apk.sha256)"
+              echo "### Debug APK"
+              echo "- **Artifact**: \`GrowzerBrowser-debug-apk\` (\`GrowzerBrowser-debug.apk\`, ${DEBUG_SIZE})"
+              echo "- **SHA-256**: \`${DEBUG_SHA}\`"
+              echo ""
+            fi
+            if [ -f build-artifacts/GrowzerBrowser-release.apk ]; then
+              REL_SIZE="$(du -h build-artifacts/GrowzerBrowser-release.apk | cut -f1)"
+              REL_SHA="$(cut -d' ' -f1 build-artifacts/GrowzerBrowser-release.apk.sha256)"
+              echo "### Release APK"
+              echo "- **Artifact**: \`GrowzerBrowser-release-apk\` (\`GrowzerBrowser-release.apk\`, ${REL_SIZE})"
+              echo "- **SHA-256**: \`${REL_SHA}\`"
+              echo ""
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attach APKs and checksums to GitHub Release (on v* tags)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: build-artifacts/*.apk
+          files: |
+            build-artifacts/*.apk
+            build-artifacts/*.sha256
           generate_release_notes: true
