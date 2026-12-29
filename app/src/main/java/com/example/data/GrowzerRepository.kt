@@ -2,6 +2,8 @@ package com.example.data
 
 import com.example.core.BrowserSettings
 import com.example.core.BrowserTab
+import com.example.core.HomepageConfig
+import com.example.core.HomepageDefaults
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,7 +19,10 @@ class GrowzerRepository(
     val menuConfigs: Flow<List<MenuConfigEntity>> = db.menuConfigDao().observeAll()
     val sitePolicies: Flow<List<SitePolicyEntity>> = db.sitePolicyDao().observeAll()
     val adBlockRules: Flow<List<AdBlockRuleEntity>> = db.adBlockRuleDao().observeAll()
+    val shortcuts: Flow<List<HomepageShortcutEntity>> = db.homepageShortcutDao().observeAll()
+    val markedAds: Flow<List<MarkedAdEntity>> = db.markedAdDao().observeAll()
     val settings: Flow<BrowserSettings> = settingsStore.settingsFlow
+    val homepageConfig: Flow<HomepageConfig> = settingsStore.homepageConfigFlow
 
     suspend fun seedDefaultBookmarksIfEmpty() {
         if (db.bookmarkDao().count() == 0) {
@@ -134,5 +139,26 @@ class GrowzerRepository(
     suspend fun addSavedPage(page: SavedPageEntity) = db.savedPageDao().insert(page)
     suspend fun deleteSavedPage(id: Long) = db.savedPageDao().deleteById(id)
 
+    suspend fun seedDefaultShortcutsIfEmpty() {
+        if (db.homepageShortcutDao().count() == 0) {
+            db.homepageShortcutDao().upsertAll(HomepageDefaults.defaultShortcuts())
+        }
+    }
+
+    suspend fun upsertShortcut(shortcut: HomepageShortcutEntity) = db.homepageShortcutDao().upsert(shortcut)
+    suspend fun updateShortcutsOrder(shortcuts: List<HomepageShortcutEntity>) = db.homepageShortcutDao().updateAll(shortcuts)
+    suspend fun deleteShortcut(id: Long) = db.homepageShortcutDao().deleteById(id)
+    suspend fun resetShortcutsToDefault() {
+        db.homepageShortcutDao().clearAll()
+        db.homepageShortcutDao().upsertAll(HomepageDefaults.defaultShortcuts())
+    }
+
+    suspend fun upsertMarkedAd(ad: MarkedAdEntity) = db.markedAdDao().upsert(ad)
+    suspend fun deleteMarkedAdById(id: Long) = db.markedAdDao().deleteById(id)
+    suspend fun deleteMarkedAdByUrl(url: String) = db.markedAdDao().deleteByUrl(url)
+    suspend fun clearMarkedAds() = db.markedAdDao().clearAll()
+
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) = settingsStore.update(transform)
+    suspend fun updateHomepageConfig(transform: (HomepageConfig) -> HomepageConfig) =
+        settingsStore.updateHomepageConfig(transform)
 }

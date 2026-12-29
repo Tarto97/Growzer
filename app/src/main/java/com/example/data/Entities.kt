@@ -107,3 +107,37 @@ data class SavedPageEntity(
     val sizeBytes: Long = 0L,
     val savedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "homepage_shortcuts",
+    indices = [Index(value = ["sortOrder"])]
+)
+data class HomepageShortcutEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val url: String,
+    val customIconText: String? = null,
+    val customColorHex: String? = null,
+    val faviconUrl: String? = null,
+    val sortOrder: Int = 0,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "marked_ads",
+    indices = [Index(value = ["url"], unique = true)]
+)
+data class MarkedAdEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val url: String,
+    val domain: String,
+    val label: String = "",
+    val elementType: String = TYPE_LINK,
+    val markedAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        const val TYPE_LINK = "LINK"
+        const val TYPE_IMAGE = "IMAGE"
+    }
+}
+

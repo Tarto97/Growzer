@@ -24,6 +24,8 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.DashboardCustomize
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -230,6 +232,36 @@ fun SettingsSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable { onOpenSheet(ActiveSheet.HOMEPAGE_CUSTOMIZE) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.DashboardCustomize, contentDescription = null, tint = colors.accent)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Customize Homepage", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("Wallpaper, background colors, shortcuts, and visible sections", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSheet(ActiveSheet.MARKED_ADS) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Flag, contentDescription = null, tint = colors.warning)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Marked Advertisements", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("Review or remove user-marked ad links and images", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
                                 .clickable { onOpenSheet(ActiveSheet.BLOCK_RULES) }
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -402,6 +434,22 @@ fun ToolsHubSheet(
                     title = "QR Code Scanner",
                     subtitle = "Scan URLs with the native camera",
                     onClick = { onOpenSheet(ActiveSheet.QR_SCANNER) }
+                )
+            }
+            item {
+                ToolCard(
+                    icon = Icons.Outlined.DashboardCustomize,
+                    title = "Customize Homepage",
+                    subtitle = "Wallpaper, colors, shortcuts layout, and dashboard sections",
+                    onClick = { onOpenSheet(ActiveSheet.HOMEPAGE_CUSTOMIZE) }
+                )
+            }
+            item {
+                ToolCard(
+                    icon = Icons.Outlined.Flag,
+                    title = "Marked Advertisements",
+                    subtitle = "View or clear user-marked links and images (non-blocking)",
+                    onClick = { onOpenSheet(ActiveSheet.MARKED_ADS) }
                 )
             }
             item {

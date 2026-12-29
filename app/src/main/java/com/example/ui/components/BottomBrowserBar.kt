@@ -24,10 +24,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +45,7 @@ fun BottomBrowserBar(
     canGoBack: Boolean,
     canGoForward: Boolean,
     tabCount: Int,
+    backgroundTabPulseCount: Int = 0,
     isPrivate: Boolean,
     isMenuOpen: Boolean,
     onBack: () -> Unit,
@@ -49,6 +55,13 @@ fun BottomBrowserBar(
     onHome: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val badgeScale = remember { Animatable(1f) }
+    LaunchedEffect(backgroundTabPulseCount) {
+        if (backgroundTabPulseCount > 0) {
+            badgeScale.snapTo(1.32f)
+            badgeScale.animateTo(1f, animationSpec = spring(dampingRatio = 0.45f, stiffness = 420f))
+        }
+    }
     val colors = GrowzerThemeTokens.colors
     val barBg = if (isPrivate) colors.incognitoBg else colors.bg
     val borderColor = if (isPrivate) colors.incognitoBorder else colors.border
@@ -130,16 +143,18 @@ fun BottomBrowserBar(
                 modifier = Modifier.testTag("tabs_button")
             ) {
                 Surface(
-                    color = colors.surface.copy(alpha = 0f),
+                    color = if (badgeScale.value > 1.04f) accent.copy(alpha = 0.22f) else colors.surface.copy(alpha = 0f),
                     shape = RoundedCornerShape(7.dp),
-                    border = BorderStroke(1.6.dp, if (isPrivate) accent else colors.textPrimary),
-                    modifier = Modifier.size(23.dp)
+                    border = BorderStroke(1.6.dp, if (isPrivate || badgeScale.value > 1.04f) accent else colors.textPrimary),
+                    modifier = Modifier
+                        .size(23.dp)
+                        .scale(badgeScale.value)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = if (tabCount > 99) "∞" else "$tabCount",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (isPrivate) accent else colors.textPrimary
+                            color = if (isPrivate || badgeScale.value > 1.04f) accent else colors.textPrimary
                         )
                     }
                 }

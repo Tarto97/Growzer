@@ -1,15 +1,23 @@
 package com.example.viewmodel
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.net.Uri
 import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.speech.tts.TextToSpeech
+import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -28,9 +36,16 @@ import com.example.core.ActiveSheet
 import com.example.core.BrowserTab
 import com.example.core.BrowserUiState
 import com.example.core.ContentBlocker
+import com.example.core.ContextMenuActionId
+import com.example.core.ContextMenuHelpers
+import com.example.core.ContextMenuTarget
+import com.example.core.ContextMenuType
 import com.example.core.DownloadCoordinator
+import com.example.core.ElementInfoDialogState
 import com.example.core.FindInPageState
 import com.example.core.GROWZER_HOME_URL
+import com.example.core.HomepageConfig
+import com.example.core.HomepageDefaults
 import com.example.core.NetworkLogEntry
 import com.example.core.OrientationMode
 import com.example.core.PageResourceInfo
@@ -43,6 +58,8 @@ import com.example.data.BookmarkEntity
 import com.example.data.DownloadEntity
 import com.example.data.GrowzerDatabase
 import com.example.data.GrowzerRepository
+import com.example.data.HomepageShortcutEntity
+import com.example.data.MarkedAdEntity
 import com.example.data.MenuConfigEntity
 import com.example.data.SavedPageEntity
 import com.example.data.SettingsStore
@@ -82,6 +99,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // Real live WebView pool keyed by tab ID so tabs preserve state without reloading
     private val webViews = ConcurrentHashMap<String, WebView>()
     private val pendingSslHandlers = ConcurrentHashMap<String, SslErrorHandler>()
+    private val lastTouchCoords = ConcurrentHashMap<String, FloatArray>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var lastBackgroundTabUrl: String? = null
+    @Volatile
+    private var lastBackgroundTabTimeMs: Long = 0L
+    @Volatile
+    private var webViewWindowOffsetX: Float = 0f
+    @Volatile
+    private var webViewWindowOffsetY: Float = 0f
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -99,6 +126,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun observeRepository() {
         viewModelScope.launch(Dispatchers.IO) {
             repository.seedDefaultBookmarksIfEmpty()
+            repository.seedDefaultShortcutsIfEmpty()
         }
         viewModelScope.launch {
             repository.settings.collect { settings ->
@@ -110,6 +138,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         settings.themeMode == ThemeMode.DARK
                     )
                 }
+            }
+        }
+        viewModelScope.launch {
+            repository.homepageConfig.collect { cfg ->
+                _uiState.update { it.copy(homepageConfig = cfg) }
+            }
+        }
+        viewModelScope.launch {
+            repository.shortcuts.collect { items ->
+                _uiState.update { it.copy(shortcuts = items) }
+            }
+        }
+        viewModelScope.launch {
+            repository.markedAds.collect { items ->
+                _uiState.update { it.copy(markedAds = items) }
             }
         }
         viewModelScope.launch {
@@ -225,12 +268,269 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 userAgent = userAgent
             ) { msg -> showStatus(msg) }
         }
+        attachContextMenuHandlers(tab.id, wv)
 
         webViews[tab.id] = wv
         if (!tab.isHome) {
             wv.loadUrl(tab.url)
         }
         return wv
+    }
+
+    fun updateWebViewOffsetInRoot(offsetX: Float, offsetY: Float) {
+        webViewWindowOffsetX = offsetX
+        webViewWindowOffsetY = offsetY
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachContextMenuHandlers(tabId: String, wv: WebView) {
+        // Track last touch point without intercepting scrolling, zooming, or clicks
+        wv.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                lastTouchCoords[tabId] = floatArrayOf(event.x, event.y)
+            }
+            false
+        }
+
+        wv.setOnLongClickListener { view ->
+            val webView = view as? WebView ?: return@setOnLongClickListener false
+            if (_uiState.value.isElementPickerActive) return@setOnLongClickListener false
+
+            val hit = webView.hitTestResult
+            val coords = lastTouchCoords[tabId] ?: floatArrayOf(webView.width / 2f, webView.height / 2f)
+            val viewX = coords[0]
+            val viewY = coords[1]
+            val overlayX = viewX + webViewWindowOffsetX
+            val overlayY = viewY + webViewWindowOffsetY
+            val pageUrl = webView.url ?: _uiState.value.tabs.firstOrNull { it.id == tabId }?.url ?: ""
+            val pageTitle = webView.title ?: _uiState.value.tabs.firstOrNull { it.id == tabId }?.displayTitle ?: ""
+
+            when (hit.type) {
+                WebView.HitTestResult.EDIT_TEXT_TYPE -> false
+
+                WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                    resolveHrefAndOpenContextMenu(
+                        webView = webView,
+                        hitType = hit.type,
+                        fallbackExtra = hit.extra,
+                        viewX = viewX,
+                        viewY = viewY,
+                        overlayX = overlayX,
+                        overlayY = overlayY,
+                        pageUrl = pageUrl,
+                        pageTitle = pageTitle
+                    )
+                    true
+                }
+
+                WebView.HitTestResult.IMAGE_TYPE -> {
+                    val imgUrl = hit.extra?.takeIf { it.isNotBlank() } ?: return@setOnLongClickListener false
+                    enrichAndShowContextMenu(
+                        webView = webView,
+                        baseTarget = ContextMenuTarget(
+                            type = ContextMenuType.IMAGE,
+                            touchX = overlayX,
+                            touchY = overlayY,
+                            pageUrl = pageUrl,
+                            pageTitle = pageTitle,
+                            imageUrl = imgUrl,
+                            mimeType = ContextMenuHelpers.inferMimeTypeFromUrl(imgUrl),
+                            isMarkedAsAd = isUrlOrDomainMarkedAsAd(imgUrl)
+                        ),
+                        viewX = viewX,
+                        viewY = viewY
+                    )
+                    true
+                }
+
+                WebView.HitTestResult.UNKNOWN_TYPE -> {
+                    inspectUnknownLongPress(
+                        webView = webView,
+                        viewX = viewX,
+                        viewY = viewY,
+                        overlayX = overlayX,
+                        overlayY = overlayY,
+                        pageUrl = pageUrl,
+                        pageTitle = pageTitle
+                    )
+                    // Allow native Android text selection handles to function undisturbed
+                    false
+                }
+
+                else -> false
+            }
+        }
+    }
+
+    private fun resolveHrefAndOpenContextMenu(
+        webView: WebView,
+        hitType: Int,
+        fallbackExtra: String?,
+        viewX: Float,
+        viewY: Float,
+        overlayX: Float,
+        overlayY: Float,
+        pageUrl: String,
+        pageTitle: String
+    ) {
+        val msg = Message.obtain(object : Handler(Looper.getMainLooper()) {
+            override fun handleMessage(m: Message) {
+                val bundle = m.data
+                val hrefUrl = bundle?.getString("url")?.takeIf { it.isNotBlank() } ?: fallbackExtra
+                val srcUrl = bundle?.getString("src")?.takeIf { it.isNotBlank() }
+                val titleAttr = bundle?.getString("title")?.takeIf { it.isNotBlank() }
+
+                val finalLinkUrl = hrefUrl ?: if (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE) fallbackExtra else null
+                val finalImageUrl = srcUrl ?: if (hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) fallbackExtra else null
+
+                val targetUrl = finalLinkUrl ?: finalImageUrl ?: return
+                val baseTarget = ContextMenuTarget(
+                    type = if (!finalLinkUrl.isNullOrBlank()) ContextMenuType.LINK else ContextMenuType.IMAGE,
+                    touchX = overlayX,
+                    touchY = overlayY,
+                    pageUrl = pageUrl,
+                    pageTitle = pageTitle,
+                    linkUrl = finalLinkUrl,
+                    linkText = titleAttr,
+                    imageUrl = finalImageUrl,
+                    mimeType = ContextMenuHelpers.inferMimeTypeFromUrl(targetUrl),
+                    isMarkedAsAd = isUrlOrDomainMarkedAsAd(targetUrl)
+                )
+                enrichAndShowContextMenu(webView, baseTarget, viewX, viewY)
+            }
+        })
+        webView.requestFocusNodeHref(msg)
+    }
+
+    private fun enrichAndShowContextMenu(
+        webView: WebView,
+        baseTarget: ContextMenuTarget,
+        viewX: Float,
+        viewY: Float
+    ) {
+        val dpr = webView.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        val cssX = (viewX / dpr).toInt()
+        val cssY = (viewY / dpr).toInt()
+        val js = """
+            (function(){
+                var el = document.elementFromPoint($cssX, $cssY);
+                var linkEl = el && el.closest ? el.closest('a') : null;
+                var imgEl = (el && el.tagName && el.tagName.toLowerCase() === 'img') ? el : (el && el.querySelector ? el.querySelector('img') : null);
+                var sel = '';
+                try { sel = (window.getSelection() || '').toString().trim(); } catch(e){}
+                return JSON.stringify({
+                    linkText: linkEl ? (linkEl.innerText || linkEl.getAttribute('aria-label') || linkEl.title || '').trim().slice(0, 140) : '',
+                    linkHref: linkEl ? (linkEl.href || '') : '',
+                    imageAlt: imgEl ? (imgEl.alt || imgEl.title || '').trim().slice(0, 140) : '',
+                    imageSrc: imgEl ? (imgEl.currentSrc || imgEl.src || '') : '',
+                    selectedText: sel.slice(0, 500)
+                });
+            })();
+        """.trimIndent()
+
+        vendor.executeScript(webView, js) { raw ->
+            val updated = try {
+                val jsonStr = JSONArray("[$raw]").getString(0)
+                val obj = JSONObject(jsonStr)
+                val linkText = obj.optString("linkText").takeIf { it.isNotBlank() } ?: baseTarget.linkText
+                val linkUrl = baseTarget.linkUrl ?: obj.optString("linkHref").takeIf { it.isNotBlank() }
+                val imageAlt = obj.optString("imageAlt").takeIf { it.isNotBlank() } ?: baseTarget.imageAlt
+                val imageUrl = baseTarget.imageUrl ?: obj.optString("imageSrc").takeIf { it.isNotBlank() }
+                val selectedText = obj.optString("selectedText").takeIf { it.isNotBlank() }
+                val primaryUrl = linkUrl ?: imageUrl ?: baseTarget.pageUrl
+                baseTarget.copy(
+                    linkUrl = linkUrl,
+                    linkText = linkText,
+                    imageUrl = imageUrl,
+                    imageAlt = imageAlt,
+                    selectedText = selectedText,
+                    mimeType = baseTarget.mimeType ?: ContextMenuHelpers.inferMimeTypeFromUrl(primaryUrl),
+                    isMarkedAsAd = isUrlOrDomainMarkedAsAd(primaryUrl)
+                )
+            } catch (_: Exception) {
+                baseTarget
+            }
+            mainHandler.post {
+                _uiState.update { it.copy(contextMenuTarget = updated, isFloatingMenuOpen = false) }
+            }
+        }
+    }
+
+    private fun inspectUnknownLongPress(
+        webView: WebView,
+        viewX: Float,
+        viewY: Float,
+        overlayX: Float,
+        overlayY: Float,
+        pageUrl: String,
+        pageTitle: String
+    ) {
+        val dpr = webView.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+        val cssX = (viewX / dpr).toInt()
+        val cssY = (viewY / dpr).toInt()
+        val js = """
+            (function(){
+                var el = document.elementFromPoint($cssX, $cssY);
+                var sel = '';
+                try { sel = (window.getSelection() || '').toString().trim(); } catch(e){}
+                var tag = el && el.tagName ? el.tagName.toLowerCase() : '';
+                var interactive = el && el.closest ? !!el.closest('input, textarea, select, button, video, audio, [contenteditable="true"], a, img') : false;
+                var directText = '';
+                if (el && el.childNodes) {
+                    for (var i = 0; i < el.childNodes.length; i++) {
+                        if (el.childNodes[i].nodeType === 3) {
+                            directText += el.childNodes[i].nodeValue.trim();
+                        }
+                    }
+                }
+                return JSON.stringify({
+                    selectedText: sel.slice(0, 600),
+                    tag: tag,
+                    interactive: interactive,
+                    hasDirectText: directText.length > 0
+                });
+            })();
+        """.trimIndent()
+
+        vendor.executeScript(webView, js) { raw ->
+            try {
+                val jsonStr = JSONArray("[$raw]").getString(0)
+                val obj = JSONObject(jsonStr)
+                val sel = obj.optString("selectedText").trim()
+                val tag = obj.optString("tag")
+                val interactive = obj.optBoolean("interactive", false)
+                val hasDirectText = obj.optBoolean("hasDirectText", false)
+
+                val menuTarget = when {
+                    sel.isNotEmpty() -> ContextMenuTarget(
+                        type = ContextMenuType.TEXT,
+                        touchX = overlayX,
+                        touchY = overlayY,
+                        pageUrl = pageUrl,
+                        pageTitle = pageTitle,
+                        selectedText = sel
+                    )
+                    !interactive && !hasDirectText && tag != "svg" && tag != "canvas" -> ContextMenuTarget(
+                        type = ContextMenuType.EMPTY_PAGE,
+                        touchX = overlayX,
+                        touchY = overlayY,
+                        pageUrl = pageUrl,
+                        pageTitle = pageTitle,
+                        isMarkedAsAd = isUrlOrDomainMarkedAsAd(pageUrl)
+                    )
+                    else -> null
+                }
+
+                if (menuTarget != null) {
+                    mainHandler.post {
+                        _uiState.update { it.copy(contextMenuTarget = menuTarget, isFloatingMenuOpen = false) }
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep native gesture untouched on parse failures
+            }
+        }
     }
 
     private fun createWebViewClient(tabId: String): WebViewClient {
@@ -342,6 +642,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     contentBlocker.buildCssHidingScript(host)?.let { cssScript ->
                         vendor.executeScript(view, cssScript)
                     }
+                }
+                // Apply non-destructive dashed amber outlines to user-marked ads (separate from ad blocker)
+                if (view != null) {
+                    injectMarkedAdIndicators(view)
                 }
             }
 
@@ -659,11 +963,494 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearStatusMessage() {
-        _uiState.update { it.copy(statusMessage = null) }
+        _uiState.update {
+            it.copy(
+                statusMessage = null,
+                statusActionLabel = null,
+                statusActionTabId = null
+            )
+        }
     }
 
-    fun showStatus(message: String) {
-        _uiState.update { it.copy(statusMessage = message) }
+    fun showStatus(message: String, actionLabel: String? = null, actionTabId: String? = null) {
+        _uiState.update {
+            it.copy(
+                statusMessage = message,
+                statusActionLabel = actionLabel,
+                statusActionTabId = actionTabId
+            )
+        }
+    }
+
+    // ---------------- Background Tabs, Context Menu & Marked Ads ----------------
+
+    fun openUrlInBackgroundTab(url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (ContextMenuHelpers.shouldPreventDuplicateBackgroundTab(
+                lastUrl = lastBackgroundTabUrl,
+                lastTimestampMs = lastBackgroundTabTimeMs,
+                newUrl = cleanUrl,
+                nowMs = now
+            )
+        ) {
+            showStatus("Link already queued in background tab")
+            return
+        }
+        lastBackgroundTabUrl = cleanUrl
+        lastBackgroundTabTimeMs = now
+
+        val settings = _uiState.value.settings
+        val currentIsPrivate = _uiState.value.activeTab?.isPrivate == true
+        val newTab = BrowserTab(
+            url = cleanUrl,
+            title = UrlUtils.extractHost(cleanUrl).ifBlank { "New Tab" },
+            isPrivate = currentIsPrivate,
+            isDesktopMode = settings.defaultDesktopMode,
+            showImages = settings.showImagesDefault,
+            zoomPercent = settings.defaultZoomPercent,
+            isLoading = true
+        )
+        _uiState.update {
+            it.copy(
+                tabs = it.tabs + newTab,
+                backgroundTabPulseCount = it.backgroundTabPulseCount + 1
+            )
+        }
+        // Pre-warm WebView in background so the page loads without switching tabs
+        getOrCreateWebView(getApplication(), newTab)
+        persistTabs()
+        showStatus("Opened in background tab", actionLabel = "Switch", actionTabId = newTab.id)
+    }
+
+    fun dismissContextMenu() {
+        _uiState.update { it.copy(contextMenuTarget = null) }
+    }
+
+    fun dismissElementInfo() {
+        _uiState.update { it.copy(elementInfoDialog = null) }
+    }
+
+    fun handleContextMenuAction(actionId: ContextMenuActionId, activity: Activity) {
+        val target = _uiState.value.contextMenuTarget ?: return
+        val activeTab = _uiState.value.activeTab
+        val activeWv = activeTab?.let { webViews[it.id] }
+
+        when (actionId) {
+            ContextMenuActionId.MORE_OPTIONS -> {
+                _uiState.update { it.copy(contextMenuTarget = target.copy(showMoreOptions = true)) }
+                return
+            }
+            ContextMenuActionId.BACK_TO_MAIN_MENU -> {
+                _uiState.update { it.copy(contextMenuTarget = target.copy(showMoreOptions = false)) }
+                return
+            }
+            else -> dismissContextMenu()
+        }
+
+        when (actionId) {
+            ContextMenuActionId.OPEN_IN_BACKGROUND -> {
+                target.linkUrl?.let { openUrlInBackgroundTab(it) }
+            }
+            ContextMenuActionId.OPEN_IN_NEW_TAB -> {
+                val url = target.linkUrl ?: target.imageUrl ?: return
+                createNewTab(url = url, isPrivate = activeTab?.isPrivate == true)
+            }
+            ContextMenuActionId.PAGE_INFO -> {
+                val url = target.linkUrl ?: target.pageUrl
+                val title = if (target.type == ContextMenuType.LINK) "Link & Page Information" else "Page Information"
+                _uiState.update {
+                    it.copy(
+                        elementInfoDialog = ElementInfoDialogState(
+                            title = title,
+                            url = url,
+                            elementType = if (target.type == ContextMenuType.LINK) "Hyperlink (<a>)" else "Webpage",
+                            secondaryLabel = if (target.type == ContextMenuType.LINK) "Link Text" else "Page Title",
+                            secondaryValue = (if (target.type == ContextMenuType.LINK) target.linkText else target.pageTitle)
+                                ?.takeIf { s -> s.isNotBlank() },
+                            mimeType = target.mimeType ?: ContextMenuHelpers.inferMimeTypeFromUrl(url),
+                            isSecure = url.startsWith("https://", ignoreCase = true),
+                            isMarkedAsAd = isUrlOrDomainMarkedAsAd(url)
+                        )
+                    )
+                }
+            }
+            ContextMenuActionId.MARK_AS_AD -> {
+                val url = target.linkUrl ?: target.imageUrl ?: target.pageUrl
+                val isImg = target.type == ContextMenuType.IMAGE && target.linkUrl.isNullOrBlank()
+                markAsAdvertisement(url, target.linkText ?: target.imageAlt, isImg)
+            }
+            ContextMenuActionId.UNMARK_AS_AD -> {
+                val url = target.linkUrl ?: target.imageUrl ?: target.pageUrl
+                unmarkAdvertisementByUrl(url)
+            }
+            ContextMenuActionId.SELECT_TEXT -> {
+                if (activeWv != null) {
+                    val escapedHref = JSONObject.quote(target.linkUrl ?: "")
+                    val js = """
+                        (function(){
+                            var href = $escapedHref;
+                            var links = document.getElementsByTagName('a');
+                            for (var i = 0; i < links.length; i++) {
+                                if (links[i].href === href) {
+                                    var range = document.createRange();
+                                    range.selectNodeContents(links[i]);
+                                    var sel = window.getSelection();
+                                    sel.removeAllRanges();
+                                    sel.addRange(range);
+                                    return sel.toString();
+                                }
+                            }
+                            return '';
+                        })();
+                    """.trimIndent()
+                    vendor.executeScript(activeWv, js) { raw ->
+                        val selected = try { JSONArray("[$raw]").getString(0) } catch (_: Exception) { "" }
+                        if (selected.isNotBlank()) {
+                            copyToClipboard("Selected text", selected)
+                            showStatus("Text selected & copied")
+                        } else {
+                            showStatus("Long-press plain text to use selection handles")
+                        }
+                    }
+                }
+            }
+            ContextMenuActionId.COPY_LINK -> {
+                val url = target.linkUrl ?: return
+                copyToClipboard("Link URL", url)
+                showStatus("Link copied to clipboard")
+            }
+            ContextMenuActionId.SHARE_LINK -> {
+                val url = target.linkUrl ?: return
+                shareText(activity, target.linkText ?: "Share link", url)
+            }
+            ContextMenuActionId.DOWNLOAD_LINK -> {
+                val url = target.linkUrl ?: return
+                downloadCoordinator.startDownload(
+                    url = url,
+                    contentDisposition = null,
+                    mimeType = target.mimeType,
+                    userAgent = activeWv?.settings?.userAgentString
+                ) { msg -> showStatus(msg) }
+            }
+            ContextMenuActionId.BOOKMARK_LINK -> {
+                val url = target.linkUrl ?: return
+                val title = target.linkText?.takeIf { it.isNotBlank() } ?: UrlUtils.extractHost(url)
+                addOrUpdateBookmark(BookmarkEntity(title = title, url = url, folder = "Links"))
+                showStatus("Bookmarked $title")
+            }
+            ContextMenuActionId.ADD_LINK_TO_SHORTCUTS -> {
+                val url = target.linkUrl ?: return
+                val title = target.linkText?.takeIf { it.isNotBlank() } ?: UrlUtils.extractHost(url)
+                val nextOrder = (_uiState.value.shortcuts.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                upsertShortcut(
+                    HomepageShortcutEntity(
+                        title = title.take(24),
+                        url = url,
+                        faviconUrl = HomepageDefaults.faviconFor(url),
+                        sortOrder = nextOrder
+                    )
+                )
+                showStatus("Added to Homepage shortcuts")
+            }
+            ContextMenuActionId.MANAGE_MARKED_ADS -> {
+                openSheet(ActiveSheet.MARKED_ADS)
+            }
+
+            // Image actions
+            ContextMenuActionId.OPEN_IMAGE_NEW_TAB -> {
+                target.imageUrl?.let { createNewTab(url = it, isPrivate = activeTab?.isPrivate == true) }
+            }
+            ContextMenuActionId.OPEN_IMAGE -> {
+                val imgUrl = target.imageUrl ?: return
+                activeTab?.let { navigateTabToUrl(it.id, imgUrl) }
+            }
+            ContextMenuActionId.DOWNLOAD_IMAGE,
+            ContextMenuActionId.SAVE_IMAGE -> {
+                val imgUrl = target.imageUrl ?: return
+                downloadCoordinator.startDownload(
+                    url = imgUrl,
+                    contentDisposition = null,
+                    mimeType = target.mimeType ?: "image/jpeg",
+                    userAgent = activeWv?.settings?.userAgentString
+                ) { msg -> showStatus(msg) }
+            }
+            ContextMenuActionId.COPY_IMAGE_URL -> {
+                target.imageUrl?.let {
+                    copyToClipboard("Image URL", it)
+                    showStatus("Image URL copied")
+                }
+            }
+            ContextMenuActionId.SHARE_IMAGE -> {
+                target.imageUrl?.let { shareText(activity, target.imageAlt ?: "Share image", it) }
+            }
+            ContextMenuActionId.IMAGE_INFO -> {
+                val imgUrl = target.imageUrl ?: return
+                _uiState.update {
+                    it.copy(
+                        elementInfoDialog = ElementInfoDialogState(
+                            title = "Image Information",
+                            url = imgUrl,
+                            elementType = "Image (<img>)",
+                            secondaryLabel = "Alt Text",
+                            secondaryValue = target.imageAlt?.takeIf { s -> s.isNotBlank() },
+                            mimeType = target.mimeType ?: ContextMenuHelpers.inferMimeTypeFromUrl(imgUrl),
+                            isSecure = imgUrl.startsWith("https://", ignoreCase = true),
+                            isMarkedAsAd = isUrlOrDomainMarkedAsAd(imgUrl)
+                        )
+                    )
+                }
+            }
+
+            // Text actions
+            ContextMenuActionId.COPY_TEXT -> {
+                val txt = target.selectedText?.takeIf { it.isNotBlank() } ?: return
+                copyToClipboard("Selected text", txt)
+                showStatus("Copied selection")
+            }
+            ContextMenuActionId.SELECT_ALL_TEXT -> {
+                if (activeWv != null) {
+                    vendor.executeScript(
+                        activeWv,
+                        "(function(){ try{ document.execCommand('selectAll', false, null); } catch(e){ var r = document.createRange(); r.selectNodeContents(document.body); var s = window.getSelection(); s.removeAllRanges(); s.addRange(r); } })();"
+                    )
+                    showStatus("All page text selected")
+                }
+            }
+            ContextMenuActionId.SEARCH_SELECTED_TEXT,
+            ContextMenuActionId.WEB_SEARCH_TEXT -> {
+                val query = target.selectedText?.trim()?.takeIf { it.isNotBlank() } ?: return
+                val searchUrl = UrlUtils.normalizeInput(query, _uiState.value.settings.searchEngine, _uiState.value.settings.httpsFirst)
+                createNewTab(url = searchUrl, isPrivate = activeTab?.isPrivate == true)
+            }
+            ContextMenuActionId.TRANSLATE_SELECTED_TEXT -> {
+                val txt = target.selectedText?.trim()?.takeIf { it.isNotBlank() } ?: return
+                val encoded = URLEncoder.encode(txt.take(500), "UTF-8")
+                createNewTab(
+                    url = "https://translate.google.com/?sl=auto&tl=en&text=$encoded&op=translate",
+                    isPrivate = activeTab?.isPrivate == true
+                )
+            }
+            ContextMenuActionId.SHARE_SELECTED_TEXT -> {
+                val txt = target.selectedText?.takeIf { it.isNotBlank() } ?: return
+                shareText(activity, "Shared text from Growzer", txt)
+            }
+
+            // Empty page actions
+            ContextMenuActionId.RELOAD_PAGE -> activeWv?.let { vendor.reload(it) }
+            ContextMenuActionId.GO_BACK -> goBack()
+            ContextMenuActionId.GO_FORWARD -> goForward()
+            ContextMenuActionId.ADD_PAGE_BOOKMARK -> toggleCurrentBookmark()
+            ContextMenuActionId.SHARE_PAGE -> shareText(activity, target.pageTitle.ifBlank { "Growzer" }, target.pageUrl)
+            ContextMenuActionId.TOGGLE_DESKTOP_SITE -> executeMenuAction(MenuActionIds.DESKTOP_MODE, activity)
+
+            ContextMenuActionId.MORE_OPTIONS,
+            ContextMenuActionId.BACK_TO_MAIN_MENU -> Unit
+        }
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    private fun shareText(activity: Activity, subject: String, text: String) {
+        try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            activity.startActivity(Intent.createChooser(intent, "Share via"))
+        } catch (_: Exception) {
+            showStatus("No app available to share")
+        }
+    }
+
+    private fun isUrlOrDomainMarkedAsAd(url: String): Boolean {
+        val host = UrlUtils.extractHost(url)
+        return _uiState.value.markedAds.any { ad ->
+            ad.url.equals(url, ignoreCase = true) ||
+                (host.isNotBlank() && ad.domain.equals(host, ignoreCase = true))
+        }
+    }
+
+    fun markAsAdvertisement(url: String, label: String?, isImage: Boolean) {
+        val host = UrlUtils.extractHost(url)
+        val note = label?.trim()?.take(80) ?: ""
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.upsertMarkedAd(
+                MarkedAdEntity(
+                    url = url,
+                    domain = host,
+                    label = note,
+                    elementType = if (isImage) "IMAGE" else "LINK"
+                )
+            )
+            mainHandler.post {
+                webViews.values.forEach { injectMarkedAdIndicators(it) }
+                showStatus("Marked as advertisement (visual indicator only)")
+            }
+        }
+    }
+
+    private fun unmarkAdvertisementByUrl(url: String) {
+        val host = UrlUtils.extractHost(url)
+        val matches = _uiState.value.markedAds.filter {
+            it.url.equals(url, ignoreCase = true) ||
+                (host.isNotBlank() && it.domain.equals(host, ignoreCase = true))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            matches.forEach { repository.deleteMarkedAdById(it.id) }
+            mainHandler.post {
+                webViews.values.forEach { injectMarkedAdIndicators(it) }
+                showStatus("Removed advertisement mark")
+            }
+        }
+    }
+
+    fun removeMarkedAd(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteMarkedAdById(id)
+            mainHandler.post {
+                webViews.values.forEach { injectMarkedAdIndicators(it) }
+            }
+        }
+    }
+
+    fun clearMarkedAds() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearMarkedAds()
+            mainHandler.post {
+                webViews.values.forEach { injectMarkedAdIndicators(it) }
+                showStatus("Cleared all marked advertisements")
+            }
+        }
+    }
+
+    /**
+     * Non-destructive visual indicator for user-marked advertisement links/images.
+     * Never hides, blocks, or deletes webpage content automatically.
+     */
+    private fun injectMarkedAdIndicators(webView: WebView) {
+        val marked = _uiState.value.markedAds
+        val urlsJson = JSONArray().apply { marked.forEach { put(it.url) } }.toString()
+        val domainsJson = JSONArray().apply {
+            marked.mapNotNull { it.domain.takeIf(String::isNotBlank) }.distinct().forEach { put(it) }
+        }.toString()
+        val script = """
+            (function(){
+                var styleId = 'growzer-marked-ad-style';
+                var existing = document.getElementById(styleId);
+                if (!existing) {
+                    existing = document.createElement('style');
+                    existing.id = styleId;
+                    existing.textContent = '[data-growzer-marked-ad="true"] { outline: 1.5px dashed #E7B46C !important; outline-offset: 2px !important; }';
+                    (document.head || document.documentElement).appendChild(existing);
+                }
+                var urls = new Set($urlsJson);
+                var domains = $domainsJson;
+                var els = document.querySelectorAll('a[href], img[src]');
+                for (var i = 0; i < els.length; i++) {
+                    var el = els[i];
+                    var val = el.href || el.currentSrc || el.src || '';
+                    var matched = urls.has(val);
+                    if (!matched && val) {
+                        for (var d = 0; d < domains.length; d++) {
+                            if (val.indexOf(domains[d]) !== -1) { matched = true; break; }
+                        }
+                    }
+                    if (matched) {
+                        el.setAttribute('data-growzer-marked-ad', 'true');
+                    } else {
+                        el.removeAttribute('data-growzer-marked-ad');
+                    }
+                }
+            })();
+        """.trimIndent()
+        vendor.executeScript(webView, script)
+    }
+
+    // ---------------- Homepage Customization & Shortcuts ----------------
+
+    fun updateHomepageConfig(transform: (HomepageConfig) -> HomepageConfig) {
+        viewModelScope.launch { repository.updateHomepageConfig(transform) }
+    }
+
+    fun saveWallpaperFromUri(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val dir = File(app.filesDir, "wallpapers").apply { mkdirs() }
+                // Clean old wallpapers so storage stays tidy and Coil always reloads fresh file
+                dir.listFiles()?.forEach { it.delete() }
+                val dest = File(dir, "homepage_wallpaper_${System.currentTimeMillis()}.jpg")
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("Could not open selected image")
+                repository.updateHomepageConfig { it.copy(customWallpaperPath = dest.absolutePath) }
+                showStatus("Homepage wallpaper updated")
+            } catch (_: Exception) {
+                showStatus("Could not load selected wallpaper")
+            }
+        }
+    }
+
+    fun removeWallpaper() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            File(app.filesDir, "wallpapers").listFiles()?.forEach { it.delete() }
+            repository.updateHomepageConfig { it.copy(customWallpaperPath = null) }
+            showStatus("Wallpaper removed")
+        }
+    }
+
+    fun resetHomepageDefaults() {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            File(app.filesDir, "wallpapers").listFiles()?.forEach { it.delete() }
+            repository.updateHomepageConfig { HomepageConfig() }
+            repository.resetShortcutsToDefault()
+            showStatus("Homepage reset to defaults")
+        }
+    }
+
+    fun upsertShortcut(shortcut: HomepageShortcutEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val normalizedUrl = if (shortcut.url.startsWith("http://", true) || shortcut.url.startsWith("https://", true)) {
+                shortcut.url
+            } else {
+                "https://${shortcut.url.trim()}"
+            }
+            val order = if (shortcut.id == 0L && shortcut.sortOrder == 0 && _uiState.value.shortcuts.isNotEmpty()) {
+                (_uiState.value.shortcuts.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            } else shortcut.sortOrder
+            repository.upsertShortcut(
+                shortcut.copy(
+                    title = shortcut.title.trim().ifBlank { UrlUtils.extractHost(normalizedUrl) },
+                    url = normalizedUrl,
+                    faviconUrl = shortcut.faviconUrl ?: HomepageDefaults.faviconFor(normalizedUrl),
+                    sortOrder = order
+                )
+            )
+        }
+    }
+
+    fun deleteShortcut(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteShortcut(id)
+        }
+    }
+
+    fun reorderShortcuts(fromIndex: Int, toIndex: Int) {
+        val current = _uiState.value.shortcuts
+        val reordered = HomepageDefaults.reorderShortcuts(current, fromIndex, toIndex)
+        if (reordered === current) return
+        _uiState.update { it.copy(shortcuts = reordered) }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.updateShortcutsOrder(reordered)
+        }
     }
 
     // ---------------- Menu Action Dispatcher (All 30 Actions) ----------------

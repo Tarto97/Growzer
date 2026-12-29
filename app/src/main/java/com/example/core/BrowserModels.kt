@@ -4,6 +4,8 @@ import com.example.data.AdBlockRuleEntity
 import com.example.data.BookmarkEntity
 import com.example.data.DownloadEntity
 import com.example.data.HistoryEntity
+import com.example.data.HomepageShortcutEntity
+import com.example.data.MarkedAdEntity
 import com.example.data.MenuConfigEntity
 import com.example.data.SavedPageEntity
 import com.example.data.SitePolicyEntity
@@ -133,7 +135,9 @@ enum class ActiveSheet {
     CUSTOMIZE_MENU,
     QR_SCANNER,
     BLOCK_RULES,
-    RUNTIME_INFO
+    RUNTIME_INFO,
+    HOMEPAGE_CUSTOMIZE,
+    MARKED_ADS
 }
 
 data class FindInPageState(
@@ -177,7 +181,15 @@ data class BrowserUiState(
     val resourceInfo: PageResourceInfo? = null,
     val isLoadingResources: Boolean = false,
     val sslPrompt: SslPromptState? = null,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val statusActionLabel: String? = null,
+    val statusActionTabId: String? = null,
+    val homepageConfig: HomepageConfig = HomepageConfig(),
+    val shortcuts: List<HomepageShortcutEntity> = emptyList(),
+    val markedAds: List<MarkedAdEntity> = emptyList(),
+    val contextMenuTarget: ContextMenuTarget? = null,
+    val elementInfoDialog: ElementInfoDialogState? = null,
+    val backgroundTabPulseCount: Int = 0
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()

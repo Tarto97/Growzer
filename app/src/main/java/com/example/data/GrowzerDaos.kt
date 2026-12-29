@@ -132,3 +132,46 @@ interface SavedPageDao {
     @Query("DELETE FROM saved_pages WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
+
+@Dao
+interface HomepageShortcutDao {
+    @Query("SELECT * FROM homepage_shortcuts ORDER BY sortOrder ASC, createdAt ASC")
+    fun observeAll(): Flow<List<HomepageShortcutEntity>>
+
+    @Query("SELECT COUNT(*) FROM homepage_shortcuts")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(shortcut: HomepageShortcutEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(shortcuts: List<HomepageShortcutEntity>)
+
+    @Update
+    suspend fun updateAll(shortcuts: List<HomepageShortcutEntity>)
+
+    @Query("DELETE FROM homepage_shortcuts WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM homepage_shortcuts")
+    suspend fun clearAll()
+}
+
+@Dao
+interface MarkedAdDao {
+    @Query("SELECT * FROM marked_ads ORDER BY markedAt DESC")
+    fun observeAll(): Flow<List<MarkedAdEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(ad: MarkedAdEntity)
+
+    @Query("DELETE FROM marked_ads WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM marked_ads WHERE url = :url")
+    suspend fun deleteByUrl(url: String)
+
+    @Query("DELETE FROM marked_ads")
+    suspend fun clearAll()
+}
+

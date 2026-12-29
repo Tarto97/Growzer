@@ -48,10 +48,16 @@ object UrlUtils {
     fun extractHost(url: String): String {
         if (url.isBlank() || url == GROWZER_HOME_URL) return ""
         return try {
-            val parsed = Uri.parse(url)
-            parsed.host?.removePrefix("www.") ?: ""
+            val host = java.net.URI(url).host
+                ?: Uri.parse(url)?.host
+                ?: ""
+            host.removePrefix("www.")
         } catch (_: Exception) {
-            ""
+            try {
+                Uri.parse(url)?.host?.removePrefix("www.") ?: ""
+            } catch (_: Exception) {
+                ""
+            }
         }
     }
 

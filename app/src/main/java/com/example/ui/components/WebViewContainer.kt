@@ -6,6 +6,8 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.core.BrowserTab
 import com.example.viewmodel.BrowserViewModel
@@ -46,6 +48,11 @@ fun WebViewContainer(
                 }
             }
         },
-        modifier = modifier.fillMaxSize()
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                viewModel.updateWebViewOffsetInRoot(pos.x, pos.y)
+            }
     )
 }

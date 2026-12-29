@@ -31,8 +31,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,9 +56,11 @@ import com.example.core.ActiveSheet
 import com.example.menu.MenuRegistry
 import com.example.ui.components.BottomBrowserBar
 import com.example.ui.components.DesktopTabStrip
+import com.example.ui.components.ElementInfoDialog
 import com.example.ui.components.FloatingActionMenuOverlay
 import com.example.ui.components.GrowzerAddressBar
 import com.example.ui.components.GrowzerStartPage
+import com.example.ui.components.WebContextMenuOverlay
 import com.example.ui.components.WebViewContainer
 import com.example.ui.sheets.BlockRulesSheet
 import com.example.ui.sheets.BookmarksSheet
@@ -64,6 +68,8 @@ import com.example.ui.sheets.ClearDataSheet
 import com.example.ui.sheets.CustomizeMenuSheet
 import com.example.ui.sheets.DownloadsSheet
 import com.example.ui.sheets.HistorySheet
+import com.example.ui.sheets.HomepageCustomizeSheet
+import com.example.ui.sheets.MarkedAdsSheet
 import com.example.ui.sheets.NetworkLogSheet
 import com.example.ui.sheets.QrScannerSheet
 import com.example.ui.sheets.ResourceInspectorSheet
@@ -95,17 +101,28 @@ fun GrowzerBrowserScreen(
     val isPrivate = activeTab?.isPrivate == true
     val menuPages = remember(state) { MenuRegistry.resolvePages(state) }
 
-    LaunchedEffect(state.statusMessage) {
+    LaunchedEffect(state.statusMessage, state.statusActionLabel, state.statusActionTabId) {
         val msg = state.statusMessage
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
+            val actionLabel = state.statusActionLabel
+            val actionTabId = state.statusActionTabId
+            val result = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = actionLabel,
+                duration = if (actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed && !actionTabId.isNullOrBlank()) {
+                viewModel.selectTab(actionTabId)
+            }
             viewModel.clearStatusMessage()
         }
     }
 
-    // Proper Back Navigation across overlays, menus, fullscreen, find-in-page, and WebView history
+    // Proper Back Navigation across overlays, context menu, menus, fullscreen, find-in-page, and WebView history
     BackHandler(enabled = true) {
         when {
+            state.elementInfoDialog != null -> viewModel.dismissElementInfo()
+            state.contextMenuTarget != null -> viewModel.dismissContextMenu()
             state.activeSheet != ActiveSheet.NONE -> viewModel.closeSheet()
             state.isFloatingMenuOpen -> viewModel.dismissFloatingMenu()
             state.isAddressBarFocused -> viewModel.setAddressBarFocus(false)
@@ -235,14 +252,22 @@ fun GrowzerBrowserScreen(
                     GrowzerStartPage(
                         isPrivate = isPrivate,
                         searchEngine = state.settings.searchEngine,
+                        config = state.homepageConfig,
+                        shortcuts = state.shortcuts,
                         bookmarks = state.bookmarks,
                         history = state.history,
                         totalBlocked = state.totalBlockedRequests,
+                        markedAdsCount = state.markedAds.size,
                         runtimeReport = state.runtimeReport,
                         onSearchTap = { viewModel.setAddressBarFocus(true, "") },
                         onOpenUrl = { viewModel.navigateToInput(it) },
                         onScanQr = { viewModel.openSheet(ActiveSheet.QR_SCANNER) },
-                        onOpenRuntimeInfo = { viewModel.openSheet(ActiveSheet.RUNTIME_INFO) }
+                        onOpenRuntimeInfo = { viewModel.openSheet(ActiveSheet.RUNTIME_INFO) },
+                        onOpenCustomize = { viewModel.openSheet(ActiveSheet.HOMEPAGE_CUSTOMIZE) },
+                        onOpenMarkedAds = { viewModel.openSheet(ActiveSheet.MARKED_ADS) },
+                        onUpsertShortcut = { viewModel.upsertShortcut(it) },
+                        onDeleteShortcut = { viewModel.deleteShortcut(it) },
+                        onReorderShortcuts = { from, to -> viewModel.reorderShortcuts(from, to) }
                     )
                 } else {
                     WebViewContainer(
@@ -279,6 +304,7 @@ fun GrowzerBrowserScreen(
                     canGoBack = activeTab?.canGoBack == true || activeTab?.isHome == false,
                     canGoForward = activeTab?.canGoForward == true,
                     tabCount = state.tabs.size,
+                    backgroundTabPulseCount = state.backgroundTabPulseCount,
                     isPrivate = isPrivate,
                     isMenuOpen = state.isFloatingMenuOpen,
                     onBack = { viewModel.goBack() },
@@ -306,6 +332,16 @@ fun GrowzerBrowserScreen(
                 }
             },
             onDismiss = { viewModel.dismissFloatingMenu() }
+        )
+
+        // Adaptive Dark Long-Press Web Context Menu Overlay
+        WebContextMenuOverlay(
+            target = state.contextMenuTarget,
+            canGoBack = activeTab?.canGoBack == true || activeTab?.isHome == false,
+            canGoForward = activeTab?.canGoForward == true,
+            isDesktopMode = activeTab?.isDesktopMode == true,
+            onAction = { actionId -> viewModel.handleContextMenuAction(actionId, activity) },
+            onDismiss = { viewModel.dismissContextMenu() }
         )
 
         // Overlay Screens / Sheets
@@ -465,7 +501,42 @@ fun GrowzerBrowserScreen(
                 onClose = { viewModel.closeSheet() }
             )
 
+            ActiveSheet.HOMEPAGE_CUSTOMIZE -> HomepageCustomizeSheet(
+                config = state.homepageConfig,
+                settings = state.settings,
+                onUpdateConfig = { viewModel.updateHomepageConfig(it) },
+                onPickWallpaper = { viewModel.saveWallpaperFromUri(it) },
+                onRemoveWallpaper = { viewModel.removeWallpaper() },
+                onThemeChange = { viewModel.setThemeMode(it) },
+                onSearchEngineChange = { viewModel.setSearchEngine(it) },
+                onResetDefaults = { viewModel.resetHomepageDefaults() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.MARKED_ADS -> MarkedAdsSheet(
+                markedAds = state.markedAds,
+                onOpenUrl = { url ->
+                    viewModel.navigateToInput(url)
+                    viewModel.closeSheet()
+                },
+                onRemove = { viewModel.removeMarkedAd(it) },
+                onClearAll = { viewModel.clearMarkedAds() },
+                onClose = { viewModel.closeSheet() }
+            )
+
             ActiveSheet.NONE -> Unit
+        }
+
+        // Element / Page / Image Information Dialog triggered from context menu
+        state.elementInfoDialog?.let { info ->
+            ElementInfoDialog(
+                info = info,
+                onCopyUrl = { url ->
+                    clipboard.setText(AnnotatedString(url))
+                    viewModel.showStatus("URL copied to clipboard")
+                },
+                onDismiss = { viewModel.dismissElementInfo() }
+            )
         }
 
         // SSL Certificate Error Security Prompt
