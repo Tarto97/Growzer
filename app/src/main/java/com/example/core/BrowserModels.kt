@@ -17,8 +17,15 @@ import com.example.privacy.dns.DnsConfig
 import com.example.privacy.dns.DnsDiagnosticsSnapshot
 import com.example.privacy.dns.DnsStatusSnapshot
 import com.example.privacy.dns.DnsTestResult
+import com.example.privacy.popup.PopupConfig
+import com.example.privacy.popup.PopupEventRecord
+import com.example.privacy.popup.PopupPromptState
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
+import com.example.userscripts.PendingUserscriptInstall
+import com.example.userscripts.UserscriptMenuCommand
+import com.example.userscripts.UserscriptRecord
+import com.example.userscripts.UserscriptSettings
 import com.example.vendor.RuntimeEnvironmentReport
 import java.util.UUID
 
@@ -125,6 +132,49 @@ data class BrowserSettings(
     val orientationMode: OrientationMode = OrientationMode.SYSTEM
 )
 
+enum class AddressBarPosition(val id: String, val label: String) {
+    TOP("top", "Top"),
+    BOTTOM("bottom", "Bottom");
+
+    companion object {
+        fun fromId(id: String): AddressBarPosition = entries.firstOrNull { it.id == id } ?: TOP
+    }
+}
+
+enum class NavLayoutStyle(val id: String, val label: String) {
+    STANDARD("standard", "Standard"),
+    COMPACT("compact", "Compact");
+
+    companion object {
+        fun fromId(id: String): NavLayoutStyle = entries.firstOrNull { it.id == id } ?: STANDARD
+    }
+}
+
+enum class AddressBarAlignment(val id: String, val label: String) {
+    START("start", "Start"),
+    CENTER("center", "Center");
+
+    companion object {
+        fun fromId(id: String): AddressBarAlignment = entries.firstOrNull { it.id == id } ?: CENTER
+    }
+}
+
+data class BrowserLayoutConfig(
+    val addressBarPosition: AddressBarPosition = AddressBarPosition.TOP,
+    val navLayoutStyle: NavLayoutStyle = NavLayoutStyle.STANDARD,
+    val addressBarAlignment: AddressBarAlignment = AddressBarAlignment.CENTER,
+    val addressBarWidthPercent: Int = 100,
+    val addressBarVisible: Boolean = true,
+    val navToolbarVisible: Boolean = true,
+    val showHomeButton: Boolean = true,
+    val showBackButton: Boolean = true,
+    val showForwardButton: Boolean = true,
+    val showReloadButton: Boolean = true,
+    val showTabsButton: Boolean = true,
+    val showBookmarksButton: Boolean = false,
+    val showMenuButton: Boolean = true
+)
+
 enum class ActiveSheet {
     NONE,
     TABS,
@@ -151,7 +201,10 @@ enum class ActiveSheet {
     AD_BLOCK_SETTINGS,
     FILTER_LISTS,
     WHITELIST,
-    DNS_DIAGNOSTICS
+    DNS_DIAGNOSTICS,
+    POPUP_PROTECTION,
+    USERSCRIPTS,
+    BROWSER_LAYOUT
 }
 
 data class FindInPageState(
@@ -178,6 +231,7 @@ data class BrowserUiState(
     val isAddressBarFocused: Boolean = false,
     val addressBarDraft: String = "",
     val activeSheet: ActiveSheet = ActiveSheet.NONE,
+    val sheetBackStack: List<ActiveSheet> = emptyList(),
     val findInPage: FindInPageState = FindInPageState(),
     val isReadingAloud: Boolean = false,
     val isElementPickerActive: Boolean = false,
@@ -213,7 +267,16 @@ data class BrowserUiState(
     val filterSubscriptions: List<FilterSubscriptionEntity> = emptyList(),
     val isUpdatingFilters: Boolean = false,
     val whitelistedDomains: List<WhitelistedDomainEntity> = emptyList(),
-    val privacyStats: PrivacyStatsSnapshot = PrivacyStatsSnapshot()
+    val privacyStats: PrivacyStatsSnapshot = PrivacyStatsSnapshot(),
+    val popupConfig: PopupConfig = PopupConfig(),
+    val popupPrompt: PopupPromptState? = null,
+    val popupEvents: List<PopupEventRecord> = emptyList(),
+    val layoutConfig: BrowserLayoutConfig = BrowserLayoutConfig(),
+    val userscripts: List<UserscriptRecord> = emptyList(),
+    val userscriptSettings: UserscriptSettings = UserscriptSettings(),
+    val userscriptMenuCommands: List<UserscriptMenuCommand> = emptyList(),
+    val pendingUserscriptInstall: PendingUserscriptInstall? = null,
+    val isCheckingScriptUpdates: Boolean = false
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()

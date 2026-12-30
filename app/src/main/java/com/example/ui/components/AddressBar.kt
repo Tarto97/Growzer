@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.AddressBarAlignment
 import com.example.core.BrowserTab
 import com.example.core.UrlUtils
 import com.example.data.BookmarkEntity
@@ -184,6 +185,11 @@ fun GrowzerAddressBar(
     onCancelFocus: () -> Unit,
     onReloadOrStop: () -> Unit,
     onOpenNetworkLog: () -> Unit,
+    showReloadButton: Boolean = true,
+    addressBarWidthPercent: Int = 100,
+    addressBarAlignment: AddressBarAlignment = AddressBarAlignment.CENTER,
+    compactMode: Boolean = false,
+    isBottomPlacement: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colors = GrowzerThemeTokens.colors
@@ -230,23 +236,98 @@ fun GrowzerAddressBar(
         }
     }
 
+    val pillFraction = (addressBarWidthPercent.coerceIn(70, 100) / 100f)
+    val rowArrangement = when (addressBarAlignment) {
+        AddressBarAlignment.START -> Arrangement.Start
+        AddressBarAlignment.CENTER -> Arrangement.Center
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(barBg)
     ) {
+        if (isBottomPlacement) {
+            HorizontalDivider(
+                color = (if (isPrivate) colors.incognitoBorder else colors.border).copy(alpha = 0.45f),
+                thickness = 0.8.dp
+            )
+            if (tab?.isLoading == true) {
+                LinearProgressIndicator(
+                    progress = { (tab.progress.coerceIn(5, 100) / 100f) },
+                    color = if (isPrivate) colors.incognitoAccent else colors.accent,
+                    trackColor = colors.surfaceSecondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                )
+            }
+        }
+
+        // Suggestions above the bar when anchored at the bottom
+        if (isBottomPlacement) {
+            AnimatedVisibility(
+                visible = isFocused && suggestions.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Surface(
+                    color = if (isPrivate) colors.incognitoSurface else colors.surface,
+                    border = BorderStroke(1.dp, if (isPrivate) colors.incognitoBorder else colors.border),
+                    shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    LazyColumn(modifier = Modifier.heightIn(max = 240.dp)) {
+                        items(suggestions) { (title, url, isBookmark) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSubmit(url) }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isBookmark) Icons.Outlined.Bookmark else Icons.Outlined.History,
+                                    contentDescription = null,
+                                    tint = if (isBookmark) colors.accent else colors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = UrlUtils.formatDisplayUrl(url),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                        color = colors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = if (compactMode) 4.dp else 8.dp),
+            horizontalArrangement = rowArrangement,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
                 color = pillBg,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(if (compactMode) 14.dp else 16.dp),
                 border = BorderStroke(if (isFocused) 1.5.dp else 1.dp, pillBorder),
-                modifier = Modifier
-                    .weight(1f)
+                modifier = (if (isFocused) Modifier.weight(1f) else Modifier.fillMaxWidth(pillFraction))
                     .heightIn(min = 48.dp)
                     .clickable(enabled = !isFocused) { onFocusRequested() }
                     .testTag("address_bar_pill")
@@ -392,7 +473,7 @@ fun GrowzerAddressBar(
                             }
                         }
 
-                        if (tab != null && !tab.isHome) {
+                        if (showReloadButton && tab != null && !tab.isHome) {
                             IconButton(
                                 onClick = onReloadOrStop,
                                 modifier = Modifier.testTag("address_bar_reload")
@@ -423,26 +504,27 @@ fun GrowzerAddressBar(
             }
         }
 
-        // Loading progress bar
-        if (tab?.isLoading == true) {
-            LinearProgressIndicator(
-                progress = { (tab.progress.coerceIn(5, 100) / 100f) },
-                color = if (isPrivate) colors.incognitoAccent else colors.accent,
-                trackColor = colors.surfaceSecondary,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-            )
-        } else {
-            HorizontalDivider(color = (if (isPrivate) colors.incognitoBorder else colors.border).copy(alpha = 0.45f), thickness = 0.8.dp)
-        }
+        if (!isBottomPlacement) {
+            // Loading progress bar
+            if (tab?.isLoading == true) {
+                LinearProgressIndicator(
+                    progress = { (tab.progress.coerceIn(5, 100) / 100f) },
+                    color = if (isPrivate) colors.incognitoAccent else colors.accent,
+                    trackColor = colors.surfaceSecondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                )
+            } else {
+                HorizontalDivider(color = (if (isPrivate) colors.incognitoBorder else colors.border).copy(alpha = 0.45f), thickness = 0.8.dp)
+            }
 
-        // Autocomplete suggestions dropdown
-        AnimatedVisibility(
-            visible = isFocused && suggestions.isNotEmpty(),
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
+            // Autocomplete suggestions dropdown
+            AnimatedVisibility(
+                visible = isFocused && suggestions.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
             Surface(
                 color = if (isPrivate) colors.incognitoSurface else colors.surface,
                 border = BorderStroke(1.dp, if (isPrivate) colors.incognitoBorder else colors.border),
@@ -482,6 +564,7 @@ fun GrowzerAddressBar(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,20 +40,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.ActiveSheet
+import com.example.core.AddressBarPosition
+import com.example.core.NavLayoutStyle
 import com.example.menu.MenuRegistry
 import com.example.ui.components.BottomBrowserBar
 import com.example.ui.components.DesktopTabStrip
@@ -65,6 +71,7 @@ import com.example.ui.components.WebViewContainer
 import com.example.ui.sheets.AdBlockSettingsSheet
 import com.example.ui.sheets.BlockRulesSheet
 import com.example.ui.sheets.BookmarksSheet
+import com.example.ui.sheets.BrowserLayoutSheet
 import com.example.ui.sheets.ClearDataSheet
 import com.example.ui.sheets.CustomizeMenuSheet
 import com.example.ui.sheets.DnsDiagnosticsSheet
@@ -72,8 +79,11 @@ import com.example.ui.sheets.DownloadsSheet
 import com.example.ui.sheets.FilterListsSheet
 import com.example.ui.sheets.HistorySheet
 import com.example.ui.sheets.HomepageCustomizeSheet
+import com.example.ui.sheets.LocalOverlayBackState
 import com.example.ui.sheets.MarkedAdsSheet
 import com.example.ui.sheets.NetworkLogSheet
+import com.example.ui.sheets.OverlayBackState
+import com.example.ui.sheets.PopupProtectionSheet
 import com.example.ui.sheets.PrivacyDashboardSheet
 import com.example.ui.sheets.PrivateDnsSheet
 import com.example.ui.sheets.QrScannerSheet
@@ -84,10 +94,13 @@ import com.example.ui.sheets.SettingsSheet
 import com.example.ui.sheets.TabsSheet
 import com.example.ui.sheets.ToolsHubSheet
 import com.example.ui.sheets.UserAgentSheet
+import com.example.ui.sheets.UserscriptInstallDialog
+import com.example.ui.sheets.UserscriptsSheet
 import com.example.ui.sheets.ViewSourceSheet
 import com.example.ui.sheets.WhitelistSheet
 import com.example.ui.sheets.ZoomSheet
 import com.example.ui.theme.GrowzerThemeTokens
+import com.example.userscripts.UserscriptSourceType
 import com.example.viewmodel.BrowserViewModel
 import kotlinx.coroutines.launch
 
@@ -106,6 +119,35 @@ fun GrowzerBrowserScreen(
     val activeTab = state.activeTab
     val isPrivate = activeTab?.isPrivate == true
     val menuPages = remember(state) { MenuRegistry.resolvePages(state) }
+    val sheetStateHolder = rememberSaveableStateHolder()
+    val layoutConfig = state.layoutConfig
+    val isBottomAddressBar = layoutConfig.addressBarPosition == AddressBarPosition.BOTTOM
+
+    val addressBarContent: @Composable () -> Unit = {
+        GrowzerAddressBar(
+            tab = activeTab,
+            isFocused = state.isAddressBarFocused,
+            draft = state.addressBarDraft,
+            isPrivate = isPrivate,
+            bookmarks = state.bookmarks,
+            history = state.history,
+            searchEngineName = state.settings.searchEngine.label,
+            onFocusRequested = {
+                val currentUrl = if (activeTab?.isHome != false) "" else activeTab.url
+                viewModel.setAddressBarFocus(true, currentUrl)
+            },
+            onDraftChange = { viewModel.updateAddressBarDraft(it) },
+            onSubmit = { viewModel.navigateToInput(it) },
+            onCancelFocus = { viewModel.setAddressBarFocus(false) },
+            onReloadOrStop = { viewModel.reloadOrStop() },
+            onOpenNetworkLog = { viewModel.openSheet(ActiveSheet.NETWORK_LOG) },
+            showReloadButton = layoutConfig.showReloadButton,
+            addressBarWidthPercent = layoutConfig.addressBarWidthPercent,
+            addressBarAlignment = layoutConfig.addressBarAlignment,
+            compactMode = layoutConfig.navLayoutStyle == NavLayoutStyle.COMPACT,
+            isBottomPlacement = isBottomAddressBar
+        )
+    }
 
     LaunchedEffect(state.statusMessage, state.statusActionLabel, state.statusActionTabId) {
         val msg = state.statusMessage
@@ -127,6 +169,7 @@ fun GrowzerBrowserScreen(
     // Proper Back Navigation across overlays, context menu, menus, fullscreen, find-in-page, and WebView history
     BackHandler(enabled = true) {
         when {
+            state.pendingUserscriptInstall != null -> viewModel.cancelUserscriptInstall()
             state.elementInfoDialog != null -> viewModel.dismissElementInfo()
             state.contextMenuTarget != null -> viewModel.dismissContextMenu()
             state.activeSheet != ActiveSheet.NONE -> viewModel.closeSheet()
@@ -160,24 +203,9 @@ fun GrowzerBrowserScreen(
                         )
                     }
 
-                    GrowzerAddressBar(
-                        tab = activeTab,
-                        isFocused = state.isAddressBarFocused,
-                        draft = state.addressBarDraft,
-                        isPrivate = isPrivate,
-                        bookmarks = state.bookmarks,
-                        history = state.history,
-                        searchEngineName = state.settings.searchEngine.label,
-                        onFocusRequested = {
-                            val currentUrl = if (activeTab?.isHome != false) "" else activeTab.url
-                            viewModel.setAddressBarFocus(true, currentUrl)
-                        },
-                        onDraftChange = { viewModel.updateAddressBarDraft(it) },
-                        onSubmit = { viewModel.navigateToInput(it) },
-                        onCancelFocus = { viewModel.setAddressBarFocus(false) },
-                        onReloadOrStop = { viewModel.reloadOrStop() },
-                        onOpenNetworkLog = { viewModel.openSheet(ActiveSheet.NETWORK_LOG) }
-                    )
+                    if (!isBottomAddressBar && layoutConfig.addressBarVisible) {
+                        addressBarContent()
+                    }
 
                     // Find in page bar
                     AnimatedVisibility(visible = state.findInPage.isActive) {
@@ -304,7 +332,7 @@ fun GrowzerBrowserScreen(
                 }
             }
 
-            // Minimal Bottom Navigation Bar (hidden in full screen)
+            // Minimal Bottom Navigation Bar (hidden in full screen) — shifts above keyboard via imePadding()
             AnimatedVisibility(visible = !state.isFullScreen) {
                 BottomBrowserBar(
                     canGoBack = activeTab?.canGoBack == true || activeTab?.isHome == false,
@@ -313,11 +341,15 @@ fun GrowzerBrowserScreen(
                     backgroundTabPulseCount = state.backgroundTabPulseCount,
                     isPrivate = isPrivate,
                     isMenuOpen = state.isFloatingMenuOpen,
+                    layoutConfig = layoutConfig,
                     onBack = { viewModel.goBack() },
                     onForward = { viewModel.goForward() },
                     onMenuToggle = { viewModel.toggleFloatingMenu() },
                     onTabsClick = { viewModel.openSheet(ActiveSheet.TABS) },
-                    onHome = { viewModel.goHome() }
+                    onHome = { viewModel.goHome() },
+                    onBookmarksClick = { viewModel.openSheet(ActiveSheet.BOOKMARKS) },
+                    addressBarSlot = if (isBottomAddressBar && layoutConfig.addressBarVisible) addressBarContent else null,
+                    modifier = Modifier.imePadding()
                 )
             }
         }
@@ -350,59 +382,69 @@ fun GrowzerBrowserScreen(
             onDismiss = { viewModel.dismissContextMenu() }
         )
 
-        // Overlay Screens / Sheets
-        when (state.activeSheet) {
-            ActiveSheet.TABS -> TabsSheet(
-                tabs = state.tabs,
-                activeTabId = state.activeTabId,
-                closedCount = state.closedTabsStack.size,
-                onSelectTab = { viewModel.selectTab(it) },
-                onCloseTab = { viewModel.closeTab(it) },
-                onDuplicateTab = { viewModel.duplicateTab(it) },
-                onNewTab = { priv -> viewModel.createNewTab(isPrivate = priv) },
-                onRestoreClosed = { viewModel.restoreLastClosedTab() },
-                onCloseAllPrivate = { viewModel.closeAllPrivateTabs() },
-                onClose = { viewModel.closeSheet() }
+        // Overlay Screens / Sheets with real back-stack & SaveableStateHolder restoration
+        val overlayBackState = remember(state.sheetBackStack.size) {
+            OverlayBackState(
+                canNavigateBack = state.sheetBackStack.isNotEmpty(),
+                onBack = { viewModel.closeSheet() },
+                onDismissAll = { viewModel.dismissAllSheets() }
             )
+        }
+        CompositionLocalProvider(LocalOverlayBackState provides overlayBackState) {
+            if (state.activeSheet != ActiveSheet.NONE) {
+                sheetStateHolder.SaveableStateProvider(key = state.activeSheet.name) {
+                    when (state.activeSheet) {
+                        ActiveSheet.TABS -> TabsSheet(
+                            tabs = state.tabs,
+                            activeTabId = state.activeTabId,
+                            closedCount = state.closedTabsStack.size,
+                            onSelectTab = { viewModel.selectTab(it) },
+                            onCloseTab = { viewModel.closeTab(it) },
+                            onDuplicateTab = { viewModel.duplicateTab(it) },
+                            onNewTab = { priv -> viewModel.createNewTab(isPrivate = priv) },
+                            onRestoreClosed = { viewModel.restoreLastClosedTab() },
+                            onCloseAllPrivate = { viewModel.closeAllPrivateTabs() },
+                            onClose = { viewModel.closeSheet() }
+                        )
 
-            ActiveSheet.BOOKMARKS -> BookmarksSheet(
-                bookmarks = state.bookmarks,
-                onOpenUrl = { url ->
-                    viewModel.navigateToInput(url)
-                    viewModel.closeSheet()
-                },
-                onAddOrUpdate = { viewModel.addOrUpdateBookmark(it) },
-                onDelete = { viewModel.deleteBookmark(it) },
-                onExportJson = {
-                    scope.launch {
-                        val json = viewModel.repository.exportBookmarksJson(state.bookmarks)
-                        clipboard.setText(AnnotatedString(json))
-                        viewModel.showStatus("Bookmarks JSON copied to clipboard")
-                    }
-                },
-                onImportJson = { raw ->
-                    scope.launch {
-                        try {
-                            val count = viewModel.repository.importBookmarksJson(raw)
-                            viewModel.showStatus("Imported $count bookmarks")
-                        } catch (_: Exception) {
-                            viewModel.showStatus("Invalid bookmarks JSON format")
-                        }
-                    }
-                },
-                onClose = { viewModel.closeSheet() }
-            )
+                        ActiveSheet.BOOKMARKS -> BookmarksSheet(
+                            bookmarks = state.bookmarks,
+                            onOpenUrl = { url ->
+                                viewModel.navigateToInput(url)
+                                viewModel.dismissAllSheets()
+                            },
+                            onAddOrUpdate = { viewModel.addOrUpdateBookmark(it) },
+                            onDelete = { viewModel.deleteBookmark(it) },
+                            onExportJson = {
+                                scope.launch {
+                                    val json = viewModel.repository.exportBookmarksJson(state.bookmarks)
+                                    clipboard.setText(AnnotatedString(json))
+                                    viewModel.showStatus("Bookmarks JSON copied to clipboard")
+                                }
+                            },
+                            onImportJson = { raw ->
+                                scope.launch {
+                                    try {
+                                        val count = viewModel.repository.importBookmarksJson(raw)
+                                        viewModel.showStatus("Imported $count bookmarks")
+                                    } catch (_: Exception) {
+                                        viewModel.showStatus("Invalid bookmarks JSON format")
+                                    }
+                                }
+                            },
+                            onClose = { viewModel.closeSheet() }
+                        )
 
-            ActiveSheet.HISTORY -> HistorySheet(
-                history = state.history,
-                onOpenUrl = { url ->
-                    viewModel.navigateToInput(url)
-                    viewModel.closeSheet()
-                },
-                onDeleteItem = { viewModel.deleteHistoryItem(it) },
-                onClearAll = { viewModel.clearHistory() },
-                onClose = { viewModel.closeSheet() }
-            )
+                        ActiveSheet.HISTORY -> HistorySheet(
+                            history = state.history,
+                            onOpenUrl = { url ->
+                                viewModel.navigateToInput(url)
+                                viewModel.dismissAllSheets()
+                            },
+                            onDeleteItem = { viewModel.deleteHistoryItem(it) },
+                            onClearAll = { viewModel.clearHistory() },
+                            onClose = { viewModel.closeSheet() }
+                        )
 
             ActiveSheet.DOWNLOADS -> DownloadsSheet(
                 downloads = state.downloads,
@@ -606,7 +648,62 @@ fun GrowzerBrowserScreen(
                 onClose = { viewModel.closeSheet() }
             )
 
+            ActiveSheet.POPUP_PROTECTION -> PopupProtectionSheet(
+                config = state.popupConfig,
+                events = state.popupEvents,
+                activeHost = activeTab?.domain.orEmpty(),
+                onUpdateConfig = { viewModel.updatePopupConfig(it) },
+                onAddAllowlist = { viewModel.addPopupAllowlist(it) },
+                onRemoveAllowlist = { viewModel.removePopupAllowlist(it) },
+                onAddBlocklist = { viewModel.addPopupBlocklist(it) },
+                onRemoveBlocklist = { viewModel.removePopupBlocklist(it) },
+                onClearHistory = { viewModel.clearPopupHistory() },
+                onResetRules = { viewModel.resetPopupRules() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.BROWSER_LAYOUT -> BrowserLayoutSheet(
+                config = state.layoutConfig,
+                onUpdateConfig = { viewModel.updateBrowserLayout(it) },
+                onResetDefaults = { viewModel.resetBrowserLayout() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.USERSCRIPTS -> UserscriptsSheet(
+                scripts = state.userscripts,
+                settings = state.userscriptSettings,
+                menuCommands = state.userscriptMenuCommands,
+                isCheckingUpdates = state.isCheckingScriptUpdates,
+                onToggleScript = { id, en -> viewModel.toggleUserscript(id, en) },
+                onDeleteScript = { viewModel.deleteUserscript(it) },
+                onClearScriptStorage = { viewModel.clearUserscriptStorage(it) },
+                onExportScript = { script ->
+                    clipboard.setText(AnnotatedString(viewModel.userscriptStore.exportScript(script)))
+                    viewModel.showStatus("Script copied to clipboard")
+                },
+                onSaveEditorScript = { editId, code ->
+                    viewModel.stageRawUserscriptForReview(code, UserscriptSourceType.MANUAL, null, editId)
+                },
+                onImportFromUrl = { url -> viewModel.fetchUserscriptForReview(url, UserscriptSourceType.DIRECT_URL) },
+                onImportRawCode = { raw, type, src -> viewModel.stageRawUserscriptForReview(raw, type, src) },
+                onOpenRepoUrl = { url ->
+                    viewModel.navigateToInput(url)
+                    viewModel.dismissAllSheets()
+                },
+                onTogglePermission = { id, perm, granted -> viewModel.toggleUserscriptPermission(id, perm, granted) },
+                onUpdateSettings = { viewModel.updateUserscriptSettings(it) },
+                onAddGlobalDisabledHost = { viewModel.addGlobalUserscriptDisabledHost(it) },
+                onRemoveGlobalDisabledHost = { viewModel.removeGlobalUserscriptDisabledHost(it) },
+                onCheckAllUpdates = { viewModel.checkAllUserscriptUpdates() },
+                onDownloadScriptUpdate = { viewModel.downloadUserscriptUpdate(it) },
+                onRunMenuCommand = { viewModel.runUserscriptMenuCommand(it) },
+                onClose = { viewModel.closeSheet() }
+            )
+
             ActiveSheet.NONE -> Unit
+                    }
+                }
+            }
         }
 
         // Element / Page / Image Information Dialog triggered from context menu
@@ -651,12 +748,64 @@ fun GrowzerBrowserScreen(
             )
         }
 
+        // Non-blocking Popup Protection notification banner respecting Top/Bottom bar placement
+        state.popupPrompt?.let { prompt ->
+            Surface(
+                color = colors.surface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .align(if (isBottomAddressBar) Alignment.TopCenter else Alignment.BottomCenter)
+                    .then(
+                        if (isBottomAddressBar) Modifier.statusBarsPadding().padding(top = 66.dp)
+                        else Modifier.navigationBarsPadding().imePadding().padding(bottom = 72.dp)
+                    )
+                    .padding(horizontal = 14.dp)
+                    .fillMaxWidth()
+                    .testTag("popup_notification_banner")
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "${prompt.eventType.label} intercepted on ${prompt.originHost}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.warning
+                    )
+                    Text(
+                        text = "Destination: ${prompt.destinationHost} • ${prompt.reason}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = { viewModel.dismissPopupPrompt() }) {
+                            Text("Keep Blocked", color = colors.textSecondary)
+                        }
+                        TextButton(onClick = { viewModel.allowPopupOnce(prompt) }) {
+                            Text("Allow Once", color = colors.accent)
+                        }
+                        TextButton(onClick = { viewModel.alwaysAllowPopupDomain(prompt) }) {
+                            Text("Always Allow", color = colors.accent)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Explicit Userscript Installation / Update Permission Review Dialog
+        state.pendingUserscriptInstall?.let { pending ->
+            UserscriptInstallDialog(
+                pending = pending,
+                onConfirm = { approved -> viewModel.confirmUserscriptInstall(approved) },
+                onDismiss = { viewModel.cancelUserscriptInstall() }
+            )
+        }
+
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 68.dp, start = 16.dp, end = 16.dp)
+                .imePadding()
+                .padding(bottom = if (isBottomAddressBar) 128.dp else 68.dp, start = 16.dp, end = 16.dp)
         )
     }
 }

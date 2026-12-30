@@ -1,0 +1,943 @@
+GROWZER BROWSER — COMPLETE FEATURE ENHANCEMENT & UX IMPROVEMENT
+
+Repository: https://github.com/Tarto97/Growzer
+
+Project Type: Existing Android Browser Enhancement
+
+Development Approach: Incremental Feature Development, Bug Fixing, and UX Improvement.
+
+1. PROJECT OBJECTIVE
+
+Enhance the existing Growzer browser by implementing four integrated feature modules:
+
+1. Intelligent Popup Ads Blocking Agent.
+2. Backward Navigation and Settings State Restoration.
+3. Native Userscript Manager with External Repository Integration.
+4. Customizable Address Bar Position and Navigation Layout.
+
+IMPORTANT: This is an enhancement and patching task, NOT a complete application rewrite.
+
+The existing application has already been developed, rendered, compiled, and tested on an Android device.
+
+Preserve the current application architecture, existing functionality, visual identity, browser engine, UI components, and project configuration.
+
+Before modifying anything, inspect the repository and understand how the current implementation works.
+
+Do not replace existing components unnecessarily.
+
+Do not remove existing functionality to make room for new features.
+
+All new features must be integrated into the existing application.
+
+---
+
+2. FEATURE A — INTELLIGENT POPUP ADS BLOCKING AGENT
+
+2.1 Core Objective
+
+Implement an integrated Popup Ads Blocker directly within Growzer's existing browser engine.
+
+The system must detect and handle unwanted:
+
+- JavaScript-triggered popup windows.
+- Pop-under advertising tabs.
+- Automatic advertising redirects.
+- Unwanted new browser windows.
+- Intrusive advertising overlays and modal popups.
+- Repeated popup attempts.
+- Suspicious external links opened without intentional user interaction.
+
+The primary objective is to prevent unwanted advertising from interrupting browsing sessions.
+
+Do not simply disable all new windows.
+
+Legitimate links, downloads, authentication flows, payment processes, and user-initiated external navigation must continue functioning.
+
+2.2 Popup Blocking Agent Modes
+
+Create a lightweight background decision engine with three operating modes.
+
+A. Automatic Mode
+
+- Detect suspicious popup activity automatically.
+- Block unwanted popup windows.
+- Close unwanted pop-up and pop-under windows.
+- Detect repeated popup attempts from the same domain.
+- Remember previously confirmed unwanted popup patterns.
+- Maintain temporary session-based protection.
+- Preserve legitimate user-initiated navigation.
+- Operate without requiring constant user interaction.
+
+B. Manual Mode
+
+- Detect popup activity and notify the user.
+- Allow users to inspect the destination URL.
+- Allow users to close unwanted popups.
+- Allow users to approve individual popup events.
+- Provide an option to permanently block a domain.
+- Provide an option to always allow a trusted domain.
+
+C. Smart Mode
+
+- Combine automatic detection with user feedback.
+- Automatically block high-confidence advertising popups.
+- Request confirmation when detection confidence is uncertain.
+- Learn from user decisions through locally stored domain rules.
+- Avoid repeatedly asking about previously classified domains.
+
+The agent must be lightweight, deterministic, and capable of operating offline.
+
+Do not introduce cloud AI dependencies.
+
+2.3 Popup Detection Engine
+
+Implement a centralized popup detection service.
+
+Suggested decision flow:
+
+1. Receive a popup or new-window event.
+2. Identify the originating website.
+3. Inspect the destination URL.
+4. Determine whether the event originated from genuine user interaction.
+5. Check domain allowlist and blocklist.
+6. Evaluate suspicious URL patterns and popup frequency.
+7. Apply the selected protection mode.
+8. Block, close, allow, or request user confirmation.
+9. Update protection statistics.
+
+Use native browser engine mechanisms wherever possible.
+
+If Growzer uses Android WebView, evaluate:
+
+- WebChromeClient.
+- WebViewClient.
+- onCreateWindow.
+- onCloseWindow.
+- shouldOverrideUrlLoading.
+- WebView lifecycle management.
+
+Do not rely exclusively on JavaScript injection or DOM element removal.
+
+2.4 Popup Notification Interface
+
+Create a lightweight notification interface consistent with Growzer's existing UI.
+
+When a popup is blocked, display:
+
+- Popup blocked notification.
+- Originating website.
+- Popup destination when available.
+- Reason for blocking.
+- Allow Once action.
+- Always Allow Domain action.
+- Continue Blocking action.
+
+Notifications must not interrupt normal browsing.
+
+Provide configurable notification visibility.
+
+2.5 Popup Protection Settings
+
+Integrate the following settings into the existing browser settings:
+
+- Popup Protection master switch.
+- Protection Mode: Automatic / Manual / Smart.
+- Block Pop-under.
+- Block Automatic Redirects.
+- Suspicious Popup Detection.
+- Popup Notifications.
+- Domain Allowlist.
+- Domain Blocklist.
+- Reset Protection Rules.
+
+All settings must persist across application restarts.
+
+Use the existing settings persistence architecture.
+
+2.6 Popup Management
+
+Create a popup management section where users can:
+
+- View recently blocked popup events.
+- Inspect originating domains.
+- View blocking reasons.
+- Allow previously blocked domains.
+- Remove domains from the blocklist.
+- Add trusted domains manually.
+- Reset individual domain decisions.
+
+Store only necessary information locally.
+
+Avoid collecting unnecessary browsing history or sensitive URL parameters.
+
+---
+
+3. FEATURE B — BACKWARD NAVIGATION & SETTINGS STATE RESTORATION
+
+3.1 Existing UX Problem
+
+The existing application has a navigation issue.
+
+When users open settings, enter a submenu, and press Back, the application frequently returns directly to the browser home page instead of returning to the immediately preceding settings screen.
+
+This produces inconsistent navigation behavior.
+
+Identify and fix the root cause.
+
+Do not simply add another Back button.
+
+3.2 Navigation Stack
+
+Implement a proper navigation stack or equivalent state-management mechanism.
+
+Expected navigation:
+
+Browser Home
+→ Settings
+→ Privacy
+→ Tracking Protection
+→ Advanced Options
+
+Expected Back behavior:
+
+Advanced Options
+→ Tracking Protection
+→ Privacy
+→ Settings
+→ Browser Home
+
+Each Back action must return to the immediately preceding screen.
+
+3.3 Navigation Requirements
+
+- Maintain settings navigation history.
+- Preserve nested submenu navigation.
+- Support Android system Back gestures.
+- Support physical Back buttons.
+- Support the application's toolbar Back button.
+- Synchronize all Back navigation mechanisms.
+- Prevent accidental navigation stack resets.
+- Avoid duplicate navigation entries.
+- Preserve scroll position where practical.
+- Restore selected tabs.
+- Restore expanded settings sections.
+- Preserve temporary form input.
+- Avoid recreating entire settings pages unnecessarily.
+
+3.4 State Restoration
+
+Preserve the state of settings screens during navigation.
+
+Examples:
+
+- Previously selected popup protection mode.
+- Enabled and disabled switches.
+- Userscript preferences.
+- Address bar position.
+- Navigation layout.
+- Selected filter options.
+- Search queries.
+- Scroll position.
+- Expanded settings categories.
+
+Changes must be reflected immediately and remain consistent when navigating backward and forward.
+
+3.5 Architecture Compatibility
+
+First identify the existing navigation implementation.
+
+If Growzer uses Jetpack Compose, evaluate Navigation Compose and appropriate saveable state mechanisms.
+
+If it uses Fragment-based navigation, preserve and correctly manage the existing NavController back stack.
+
+If it uses custom navigation, repair the existing state management rather than introducing an incompatible framework.
+
+Do not introduce unnecessary navigation dependencies.
+
+---
+
+4. FEATURE C — USERSCRIPT MANAGER
+
+4.1 Objective
+
+Implement a native Userscript Manager that allows users to discover, install, create, edit, manage, enable, disable, update, and remove userscripts.
+
+Support userscript sources and repositories including:
+
+- Greasy Fork.
+- OpenUserJS.
+- ScriptCat.
+- Other compatible userscript repositories.
+- Direct userscript installation URLs.
+- Manually created JavaScript userscripts.
+- Locally imported ".user.js" files.
+
+The feature must function as a proper userscript management subsystem, not merely a JavaScript editor.
+
+4.2 Settings Structure
+
+Add:
+
+Settings → Userscripts
+
+Submenus:
+
+1. Installed Scripts.
+2. Discover Scripts.
+3. Create New Script.
+4. Import Script.
+5. Script Permissions.
+6. Global Execution Settings.
+7. Update Management.
+
+Integrate these menus into Growzer's existing settings navigation.
+
+4.3 Installed Scripts
+
+Display installed userscripts with:
+
+- Script name.
+- Description.
+- Author.
+- Version.
+- Source website.
+- Installation status.
+- Enable/disable switch.
+- Last update information.
+
+Available actions:
+
+- Enable.
+- Disable.
+- Edit.
+- Delete.
+- View Source.
+- Check for Updates.
+- Open Script Information.
+
+Provide search and sorting functionality.
+
+4.4 External Repository Integration
+
+Support userscript discovery and installation from:
+
+- Greasy Fork.
+- OpenUserJS.
+- ScriptCat.
+
+Also support compatible third-party repositories.
+
+Implement repository integration using available public interfaces, website navigation, or direct userscript URLs.
+
+Do not assume every repository provides a stable public API.
+
+When users open a userscript installation page inside Growzer:
+
+1. Detect compatible installation links.
+2. Identify the userscript source.
+3. Retrieve the userscript content.
+4. Parse metadata.
+5. Display installation confirmation.
+6. Show script name, author, version, and requested permissions.
+7. Allow the user to inspect the source.
+8. Install only after explicit confirmation.
+9. Save the userscript locally.
+10. Apply the user's activation preference.
+
+Support ".user.js" files and compatible installation links.
+
+Never silently install or execute downloaded scripts.
+
+Do not aggressively scrape repositories or bypass their access restrictions.
+
+4.5 Manual Userscript Creation
+
+Provide a built-in userscript editor.
+
+Users must be able to:
+
+- Create new scripts.
+- Edit existing scripts.
+- Write JavaScript manually.
+- Configure script metadata.
+- Define website matching patterns.
+- Save scripts locally.
+- Enable or disable scripts.
+- Export scripts as ".user.js" files.
+
+Support standard userscript metadata:
+
+- @name
+- @namespace
+- @version
+- @description
+- @author
+- @match
+- @include
+- @exclude
+- @run-at
+- @grant
+- @require
+- @resource
+- @updateURL
+- @downloadURL
+- @noframes
+
+Validate metadata before installation and execution.
+
+4.6 Userscript API Compatibility
+
+Implement a compatibility layer for common userscript APIs:
+
+- GM_getValue.
+- GM_setValue.
+- GM_deleteValue.
+- GM_listValues.
+- GM_xmlhttpRequest.
+- GM_addStyle.
+- GM_registerMenuCommand.
+- GM_notification.
+- GM_openInTab.
+- GM_setClipboard.
+- GM_download.
+- GM_info.
+- GM_log.
+
+Support modern Promise-based GM APIs where applicable.
+
+Provide legacy compatibility aliases where appropriate.
+
+Maintain isolated storage for individual userscripts.
+
+Implement actual API behavior rather than exposing nonfunctional placeholder methods.
+
+If an API cannot be safely implemented, report it as unsupported.
+
+4.7 Userscript Execution Engine
+
+Create a centralized Userscript Execution Engine.
+
+Requirements:
+
+- Execute scripts only on matching websites.
+- Respect @match.
+- Respect @include.
+- Respect @exclude.
+- Respect @run-at.
+- Support document-start where technically possible.
+- Support document-end.
+- Support document-idle.
+- Support @noframes.
+- Prevent duplicate execution.
+- Prevent execution of disabled scripts.
+- Handle SPA navigation.
+- Maintain isolated script environments.
+- Prevent execution on internal browser pages unless explicitly permitted.
+- Handle script errors without crashing the browser.
+
+Use the existing browser engine's capabilities.
+
+If Growzer uses Android WebView, implement suitable JavaScript injection and lifecycle management.
+
+Do not expose unrestricted privileged native interfaces to arbitrary website content.
+
+4.8 Permissions and Security
+
+Require explicit user approval for sensitive userscript permissions.
+
+Permission categories:
+
+- Website access.
+- Cross-origin HTTP requests.
+- Clipboard access.
+- Downloads.
+- Notifications.
+- Tab management.
+- Local script storage.
+- External resource loading.
+
+Display requested permissions before installation.
+
+Provide per-script permission management.
+
+Restrict cross-origin requests according to approved domain permissions.
+
+Never grant unrestricted native application access to third-party scripts.
+
+4.9 Userscript Updates
+
+Implement automatic and manual update management.
+
+Features:
+
+- Check available updates.
+- Compare installed and remote versions.
+- Display update information.
+- Support automatic updates.
+- Support manual updates.
+- Preserve user script settings during updates.
+- Display update failures.
+- Allow global and per-script automatic update controls.
+
+Validate downloaded metadata and content before replacing an installed script.
+
+---
+
+5. FEATURE D — CUSTOMIZABLE ADDRESS BAR & NAVIGATION LAYOUT
+
+5.1 Objective
+
+Allow users to customize the address/search bar position and browser navigation layout.
+
+Users must be able to select:
+
+1. Top Address Bar.
+2. Bottom Address Bar.
+
+The bottom layout must integrate the address bar into the existing navigation toolbar without removing existing browser functionality.
+
+This feature must extend the current UI rather than redesign the entire browser.
+
+5.2 Settings Structure
+
+Add:
+
+Settings → Appearance → Browser Layout
+
+Available settings:
+
+Address Bar Position
+
+- Top.
+- Bottom.
+
+Navigation Layout
+
+- Standard.
+- Compact.
+- Customizable where supported by the current UI architecture.
+
+Optional Controls
+
+- Show Navigation Toolbar.
+- Show Home Button.
+- Show Back Button.
+- Show Forward Button.
+- Show Reload Button.
+- Show Tabs Button.
+- Show Bookmarks Button.
+- Show Menu Button.
+- Address Bar Visibility.
+- Address Bar Width.
+- Address Bar Alignment.
+
+Hiding optional toolbar buttons must not disable the underlying browser functionality.
+
+5.3 Top Address Bar
+
+When Top is selected:
+
+- Display the address/search bar at the top.
+- Preserve existing navigation controls.
+- Maintain responsive sizing.
+- Respect Android status bar insets.
+- Prevent toolbar overlap.
+- Preserve existing toolbar interactions.
+
+5.4 Bottom Address Bar
+
+When Bottom is selected, move the address/search bar into the bottom navigation area.
+
+Suggested arrangement:
+
+Browser Content
+
+Bottom Browser Toolbar:
+
+- Back.
+- Forward.
+- Home or Reload.
+- Address/Search Bar.
+- Tabs or Menu.
+
+The exact arrangement must adapt to available screen width and existing Growzer components.
+
+Requirements:
+
+- Integrate the address bar into the bottom toolbar.
+- Do not create duplicate address bars.
+- Do not remove existing navigation controls.
+- Preserve Back and Forward behavior.
+- Preserve URL editing.
+- Preserve search functionality.
+- Preserve tab switching.
+- Preserve page reload.
+- Preserve browser menu access.
+- Prevent keyboard overlap.
+- Respect Android system navigation insets.
+- Maintain accessible touch target sizes.
+
+When screen width is limited, use a responsive layout with compact icons and a flexible address bar.
+
+Do not sacrifice usability to force all controls into a single row.
+
+5.5 Address Bar Interaction
+
+Preserve all existing functionality:
+
+- Display current URL.
+- Enter URLs.
+- Perform search queries.
+- Display suggestions where supported.
+- Select and edit the current URL.
+- Copy and paste.
+- Display secure connection indicators.
+- Display page loading status.
+- Provide a clear button while editing.
+- Restore current page URL after navigation.
+
+Changing address bar position must not affect its underlying functionality.
+
+5.6 Layout State Persistence
+
+Store layout preferences persistently.
+
+Requirements:
+
+- Restore layout after application restart.
+- Apply changes immediately.
+- Avoid browser restart.
+- Preserve active tabs.
+- Preserve current webpage state.
+- Preserve browser history.
+- Preserve scroll position where possible.
+- Avoid unnecessary WebView recreation.
+- Avoid unnecessary page reloads.
+
+---
+
+6. FEATURE INTEGRATION
+
+All four feature modules must work together.
+
+6.1 Popup Protection + Userscripts
+
+- Userscripts must not silently bypass popup protection.
+- Popup protection must continue monitoring script-generated popup events.
+- Approved GM_openInTab functionality must remain operational.
+- Explicitly user-initiated userscript actions must remain functional.
+- Userscript execution must respect browser popup protection policies.
+- Sensitive script operations must follow permission settings.
+
+6.2 Userscripts + Browser Navigation
+
+- Execute scripts correctly after navigation.
+- Handle SPA navigation.
+- Prevent duplicate script execution.
+- Preserve script state during navigation.
+- Do not trigger unnecessary script reinjection when moving the address bar.
+- Do not confuse settings navigation with webpage navigation.
+
+6.3 Address Bar + Navigation State
+
+- Address bar settings must use the existing navigation system.
+- Back must return to the previous settings screen.
+- Changing layout must not reset navigation history.
+- Preserve scroll position and selected settings.
+- Preserve active browser tabs.
+
+6.4 Popup Protection + Browser Layout
+
+- Popup notifications must adapt to top and bottom layouts.
+- Notifications must not cover essential navigation controls.
+- Popup management must remain accessible from browser settings.
+- Layout changes must not interrupt popup protection.
+
+---
+
+7. PERFORMANCE, SECURITY, AND RELIABILITY
+
+All implementations must follow these principles:
+
+- Keep the application lightweight.
+- Avoid unnecessary background services.
+- Avoid excessive DOM observation.
+- Prevent infinite popup handling loops.
+- Avoid WebView memory leaks.
+- Avoid unnecessary database dependencies.
+- Prevent duplicate listeners.
+- Prevent duplicate userscript execution.
+- Validate URLs before navigation.
+- Restrict privileged JavaScript operations.
+- Store settings locally.
+- Minimize unnecessary data collection.
+- Preserve legitimate website functionality.
+
+Do not introduce cloud AI services or mandatory external dependencies for basic browser operation.
+
+Userscript functionality must remain independent of popup protection and navigation state management while maintaining proper integration points.
+
+---
+
+8. UI/UX DESIGN REQUIREMENTS
+
+Preserve Growzer's existing visual identity.
+
+All new screens must reuse existing:
+
+- Colors.
+- Typography.
+- Icons.
+- Components.
+- Spacing conventions.
+- Navigation transitions.
+- Settings interaction patterns.
+
+Do not introduce an unrelated design system.
+
+Maintain mobile-first responsive behavior.
+
+Provide:
+
+- Clear loading states.
+- Empty states.
+- Error states.
+- Installation confirmation.
+- Permission confirmation.
+- Protection status indicators.
+- Consistent Back navigation.
+- Appropriate notifications.
+
+Avoid unnecessary blocking dialogs.
+
+Every interactive control must connect to real functionality.
+
+Do not create decorative or nonfunctional settings switches.
+
+---
+
+9. TESTING AND VALIDATION
+
+Do not consider the task complete simply because the application compiles.
+
+9.1 Popup Protection Tests
+
+1. Automatically triggered popup is blocked.
+2. Pop-under behavior is handled.
+3. Repeated popup attempts are suppressed.
+4. Legitimate user-clicked links work.
+5. Manual mode requests confirmation.
+6. Allow Once works.
+7. Domain allowlist persists after restart.
+8. Domain blocklist persists after restart.
+9. Smart mode handles uncertain events correctly.
+10. Disabling popup protection restores normal browser behavior.
+
+9.2 Navigation Tests
+
+1. Open Settings from browser home.
+2. Enter multiple nested settings screens.
+3. Press Android Back repeatedly.
+4. Verify each Back returns to the previous screen.
+5. Test toolbar Back.
+6. Test Android gesture navigation.
+7. Change settings and navigate backward.
+8. Verify settings remain intact.
+9. Navigate forward and backward repeatedly.
+10. Verify no duplicate screens or unexpected resets.
+
+9.3 Userscript Tests
+
+1. Install a compatible script from Greasy Fork.
+2. Install a compatible script from OpenUserJS.
+3. Install a compatible script from ScriptCat.
+4. Import a local ".user.js" file.
+5. Create a script manually.
+6. Edit and save an existing script.
+7. Enable and disable scripts.
+8. Verify @match behavior.
+9. Verify @exclude behavior.
+10. Verify supported GM APIs.
+11. Verify isolated userscript storage.
+12. Verify permission confirmation.
+13. Verify update checking.
+14. Verify execution after navigation.
+15. Verify SPA navigation.
+16. Verify disabled scripts never execute.
+17. Verify script errors do not crash the browser.
+18. Verify unauthorized cross-origin requests are rejected.
+
+9.4 Address Bar Tests
+
+1. Set address bar to Top.
+2. Set address bar to Bottom.
+3. Switch layouts without restarting.
+4. Verify URL input.
+5. Verify search functionality.
+6. Verify Back and Forward.
+7. Verify tab switching.
+8. Verify keyboard visibility.
+9. Verify Android system navigation insets.
+10. Verify settings persist after restart.
+11. Verify active browser tabs are preserved.
+12. Verify layout changes do not reload the current webpage.
+
+9.5 Regression Tests
+
+Verify existing Growzer functionality remains operational:
+
+- Browser navigation.
+- URL input.
+- Page loading.
+- Tabs and tab switching.
+- Downloads.
+- Existing privacy settings.
+- Existing browser settings.
+- Existing toolbar interactions.
+- Browser history.
+- Existing website compatibility.
+
+---
+
+10. IMPLEMENTATION STRATEGY
+
+Before modifying the source code:
+
+1. Inspect the entire repository.
+2. Identify the existing Android architecture.
+3. Identify the browser engine.
+4. Identify existing settings components.
+5. Identify the current navigation implementation.
+6. Identify persistent storage mechanisms.
+7. Identify JavaScript execution capabilities.
+8. Identify existing toolbar components.
+9. Identify build dependencies.
+10. Map dependencies between existing components and new modules.
+
+Suggested logical module responsibilities:
+
+- PopupProtectionManager.
+- PopupDetectionService.
+- PopupRuleEngine.
+- UserscriptManager.
+- UserscriptRepositoryProvider.
+- UserscriptParser.
+- UserscriptExecutionEngine.
+- UserscriptPermissionManager.
+- UserscriptStorageManager.
+- BrowserLayoutManager.
+- NavigationStateManager.
+
+These are architectural suggestions, not mandatory filenames.
+
+Follow the project's existing naming conventions and coding style.
+
+Implement features incrementally.
+
+Avoid modifying unrelated source files.
+
+If existing functionality already provides part of the requested behavior, extend it instead of duplicating it.
+
+---
+
+11. DEVELOPMENT AND DELIVERY REQUIREMENTS
+
+Deliver the following:
+
+1. Complete modified source code.
+2. New popup detection and protection services.
+3. Popup protection settings UI.
+4. Domain allowlist and blocklist management.
+5. Fixed navigation stack.
+6. Proper settings state restoration.
+7. Userscript installation functionality.
+8. Userscript repository integration.
+9. Manual userscript editor.
+10. Userscript execution engine.
+11. Userscript permissions management.
+12. Userscript update management.
+13. Address bar position customization.
+14. Responsive bottom navigation integration.
+15. Persistent layout settings.
+16. Relevant unit and integration tests.
+17. Build and compilation verification.
+18. Modified file summary.
+19. Implementation documentation.
+20. APK output when the environment supports building.
+
+After implementation, provide a clear report containing:
+
+- What was implemented.
+- What existing files were modified.
+- What new modules were added.
+- What tests passed.
+- What tests failed.
+- Any known limitations.
+- Build status.
+- APK location if generated.
+
+Do not claim a feature is fully functional merely because its interface exists.
+
+Do not leave placeholder buttons, fake repository integrations, or nonfunctional settings.
+
+Verify actual behavior through source inspection, compilation, and practical testing.
+
+---
+
+12. FINAL ACCEPTANCE CRITERIA
+
+The enhancement is complete only when:
+
+Popup Protection
+
+- Growzer detects and blocks unwanted popup advertisements.
+- Automatic, Manual, and Smart modes work.
+- Users can manage trusted and blocked domains.
+- Legitimate browsing remains functional.
+
+Navigation
+
+- Back returns to the actual previous settings screen.
+- Nested settings navigation works correctly.
+- State and scroll restoration work as expected.
+
+Userscript Manager
+
+- Users can install compatible scripts from Greasy Fork, OpenUserJS, ScriptCat, and other supported sources.
+- Users can create and edit scripts manually.
+- Scripts execute on matching websites.
+- Supported GM APIs work.
+- Script permissions are controlled by users.
+- Updates are managed correctly.
+
+Address Bar
+
+- Users can select Top or Bottom placement.
+- Bottom placement integrates with existing navigation controls.
+- Existing browser functions remain available.
+- Layout changes do not unnecessarily reload pages.
+- Preferences persist across restarts.
+
+Overall Application
+
+- Existing Growzer functionality remains intact.
+- The application compiles successfully.
+- Relevant regression tests pass.
+- New modules remain maintainable and modular.
+- The application retains its lightweight browser philosophy.
+
+FINAL DEVELOPMENT PRINCIPLE
+
+Growzer must evolve into a lightweight, customizable, extensible Android browser without losing its original identity.
+
+Prioritize:
+
+1. Compatibility.
+2. User control.
+3. Modular architecture.
+4. Security.
+5. Performance.
+6. Consistent UX.
+7. Backward compatibility.
+
+Extend and repair the existing Growzer implementation. Never replace the original application with a newly generated browser project.

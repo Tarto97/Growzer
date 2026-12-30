@@ -29,11 +29,13 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NetworkCheck
+import androidx.compose.material.icons.outlined.OpenInNewOff
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -125,6 +127,21 @@ fun SettingsSheet(
                                         Icon(Icons.Outlined.Check, contentDescription = preset.label, tint = Color(0xFF0A140B), modifier = Modifier.size(18.dp))
                                     }
                                 }
+                            }
+                        }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSheet(ActiveSheet.BROWSER_LAYOUT) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.ViewAgenda, contentDescription = null, tint = colors.accent)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Browser Layout", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("Address bar top/bottom, compact bar & visible controls", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                             }
                         }
                     }
@@ -233,6 +250,21 @@ fun SettingsSheet(
                                 Text("Filter lists, 9 categories, custom rules & whitelist", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                             }
                         }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSheet(ActiveSheet.POPUP_PROTECTION) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.OpenInNewOff, contentDescription = null, tint = colors.warning)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Popup Protection", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("Automatic, manual & smart popup ad blocking rules", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
                     }
                 }
             }
@@ -318,6 +350,21 @@ fun SettingsSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Custom Block Rules", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                                 Text("Manage domain and CSS cosmetic filters", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSheet(ActiveSheet.USERSCRIPTS) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.Code, contentDescription = null, tint = colors.accent)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Userscripts", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("Install, edit, import & manage .user.js scripts", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                             }
                         }
                     }

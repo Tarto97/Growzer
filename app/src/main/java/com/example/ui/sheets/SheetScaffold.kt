@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -26,24 +27,40 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.theme.GrowzerThemeTokens
 
+data class OverlayBackState(
+    val canNavigateBack: Boolean = false,
+    val onBack: (() -> Unit)? = null,
+    val onDismissAll: (() -> Unit)? = null
+)
+
+val LocalOverlayBackState = compositionLocalOf { OverlayBackState() }
+
 @Composable
 fun GrowzerOverlayScreen(
     title: String,
     subtitle: String? = null,
     onClose: () -> Unit,
+    canNavigateBack: Boolean = false,
+    onBack: (() -> Unit)? = null,
     headerActions: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = GrowzerThemeTokens.colors
+    val backState = LocalOverlayBackState.current
+    val effectiveCanGoBack = canNavigateBack || backState.canNavigateBack
+    val effectiveOnBack = onBack ?: backState.onBack ?: onClose
+    val effectiveOnClose = backState.onDismissAll ?: onClose
     Surface(
         color = colors.bg,
         modifier = Modifier.fillMaxSize()
@@ -59,9 +76,21 @@ fun GrowzerOverlayScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 720.dp)
-                    .padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = if (effectiveCanGoBack) 6.dp else 18.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (effectiveCanGoBack) {
+                    IconButton(
+                        onClick = effectiveOnBack,
+                        modifier = Modifier.testTag("overlay_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back),
+                            tint = colors.textPrimary
+                        )
+                    }
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
@@ -77,7 +106,10 @@ fun GrowzerOverlayScreen(
                     }
                 }
                 headerActions()
-                IconButton(onClick = onClose) {
+                IconButton(
+                    onClick = effectiveOnClose,
+                    modifier = Modifier.testTag("overlay_close_button")
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = stringResource(R.string.cd_close),

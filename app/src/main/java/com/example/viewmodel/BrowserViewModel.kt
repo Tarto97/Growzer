@@ -82,10 +82,28 @@ import com.example.privacy.dns.DnsProtocol
 import com.example.privacy.dns.DnsValidator
 import com.example.privacy.dns.LocalDnsFilterModule
 import com.example.privacy.dns.LocalDnsProxyServer
+import com.example.core.AddressBarPosition
+import com.example.core.BrowserLayoutConfig
 import com.example.privacy.dns.PrivateDnsManager
 import com.example.privacy.dns.WebViewDnsProxyBridge
+import com.example.privacy.popup.PopupConfig
+import com.example.privacy.popup.PopupDecisionAction
+import com.example.privacy.popup.PopupEventType
+import com.example.privacy.popup.PopupPromptState
+import com.example.privacy.popup.PopupProtectionEngine
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
+import com.example.userscripts.PendingUserscriptInstall
+import com.example.userscripts.UserscriptExecutionEngine
+import com.example.userscripts.UserscriptMenuCommand
+import com.example.userscripts.UserscriptParser
+import com.example.userscripts.UserscriptPermission
+import com.example.userscripts.UserscriptRecord
+import com.example.userscripts.UserscriptRunAt
+import com.example.userscripts.UserscriptSettings
+import com.example.userscripts.UserscriptSourceType
+import com.example.userscripts.UserscriptStorageStore
+import com.example.userscripts.UserscriptUpdateManager
 import com.example.vendor.AndroidWebViewVendor
 import com.example.vendor.GrowzerRuntimeManager
 import kotlinx.coroutines.Dispatchers
@@ -120,7 +138,54 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
     val webViewDnsBridge = WebViewDnsProxyBridge(localDnsProxy)
     val subscriptionManager = FilterSubscriptionManager(application, repository, dnsManager, adBlockEngine)
+    val popupEngine = PopupProtectionEngine()
+    val userscriptStore = UserscriptStorageStore(File(application.filesDir, "userscripts"))
+    val userscriptUpdater = UserscriptUpdateManager(httpClientProvider = { dnsManager.controlledHttpClient })
     private val downloadCoordinator = DownloadCoordinator(application, repository, viewModelScope, dnsManager)
+    val userscriptEngine: UserscriptExecutionEngine = UserscriptExecutionEngine(
+        storageStore = userscriptStore,
+        scope = viewModelScope,
+        httpClientProvider = { dnsManager.controlledHttpClient },
+        onRequestOpenTab = { originUrl, targetUrl, active ->
+            handlePopupRequest(
+                originUrl = originUrl,
+                destinationUrl = targetUrl,
+                isUserGesture = false,
+                eventTypeOverride = PopupEventType.USERSCRIPT_TAB,
+                openInForeground = active
+            )
+        },
+        onRequestDownload = { url, fileName ->
+            downloadCoordinator.startDownload(
+                url = url,
+                contentDisposition = fileName?.let { "attachment; filename=\"$it\"" },
+                mimeType = null,
+                userAgent = null
+            ) { msg -> showStatus(msg) }
+        },
+        onCopyClipboard = { text ->
+            val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Userscript", text))
+            showStatus("Copied by userscript")
+        },
+        onNotify = { title, message ->
+            showStatus("$title: $message")
+        },
+        onMenuCommandRegistered = { cmd ->
+            _uiState.update { s ->
+                val filtered = s.userscriptMenuCommands.filterNot {
+                    it.scriptId == cmd.scriptId && it.caption == cmd.caption
+                }
+                s.copy(userscriptMenuCommands = (filtered + cmd).takeLast(20))
+            }
+        },
+        onScriptError = { scriptId, err ->
+            updateUserscriptRecord(scriptId) { it.copy(lastError = err) }
+        },
+        onScriptExecuted = { scriptId ->
+            updateUserscriptRecord(scriptId) { it.copy(executionCount = it.executionCount + 1, lastError = null) }
+        }
+    )
     private val pendingStatsFlushCount = AtomicInteger(0)
     @Volatile
     private var autoRefreshChecked = false
@@ -244,6 +309,33 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            settingsStore.popupConfigFlow.collect { cfg ->
+                popupEngine.updateConfig(cfg)
+                _uiState.update { it.copy(popupConfig = cfg) }
+            }
+        }
+        viewModelScope.launch {
+            popupEngine.recentEvents.collect { evs ->
+                _uiState.update { it.copy(popupEvents = evs) }
+            }
+        }
+        viewModelScope.launch {
+            settingsStore.browserLayoutFlow.collect { layout ->
+                _uiState.update { it.copy(layoutConfig = layout) }
+            }
+        }
+        viewModelScope.launch {
+            settingsStore.userscriptSettingsFlow.collect { us ->
+                _uiState.update { it.copy(userscriptSettings = us) }
+                userscriptEngine.updateState(_uiState.value.userscripts, us)
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = userscriptStore.loadScripts()
+            userscriptEngine.updateState(loaded, _uiState.value.userscriptSettings)
+            _uiState.update { it.copy(userscripts = loaded) }
+        }
+        viewModelScope.launch {
             repository.history.collect { items ->
                 _uiState.update { it.copy(history = items) }
             }
@@ -335,6 +427,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, settings.allowThirdPartyCookies && !tab.isPrivate)
 
+        wv.settings.setSupportMultipleWindows(true)
+        wv.settings.javaScriptCanOpenWindowsAutomatically = true
+        wv.addJavascriptInterface(
+            userscriptEngine.createBridge(tab.id, wv),
+            UserscriptExecutionEngine.BRIDGE_NAME
+        )
         wv.webViewClient = createWebViewClient(tab.id)
         wv.webChromeClient = createWebChromeClient(tab.id)
         wv.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
@@ -350,12 +448,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            downloadCoordinator.startDownload(
-                url = url,
-                contentDisposition = contentDisposition,
-                mimeType = mimeType,
-                userAgent = userAgent
-            ) { msg -> showStatus(msg) }
+            if (UserscriptParser.isUserscriptUrl(url)) {
+                fetchUserscriptForReview(url, UserscriptSourceType.DIRECT_URL)
+            } else {
+                downloadCoordinator.startDownload(
+                    url = url,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimeType,
+                    userAgent = userAgent
+                ) { msg -> showStatus(msg) }
+            }
         }
         attachContextMenuHandlers(tab.id, wv)
 
@@ -678,7 +780,45 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
+                // Always prompt before installing .user.js files (never auto-install)
+                if (UserscriptParser.isUserscriptUrl(url) &&
+                    (url.startsWith("http://", true) || url.startsWith("https://", true))
+                ) {
+                    fetchUserscriptForReview(url, detectRepoSourceType(url))
+                    return true
+                }
                 if (url.startsWith("http://", true) || url.startsWith("https://", true) || url.startsWith("file://", true)) {
+                    val isRedirect = request.isForMainFrame && request.isRedirect
+                    val hasGesture = request.hasGesture()
+                    val originUrl = view?.url.orEmpty()
+                    if (isRedirect && !hasGesture && originUrl.isNotBlank() && originUrl != url &&
+                        url.startsWith("http", true) && _uiState.value.popupConfig.enabled
+                    ) {
+                        val decision = popupEngine.evaluate(
+                            originUrl = originUrl,
+                            destinationUrl = url,
+                            isUserGesture = false,
+                            eventTypeOverride = PopupEventType.AUTO_REDIRECT
+                        )
+                        if (decision.action == PopupDecisionAction.BLOCK || decision.action == PopupDecisionAction.ASK_USER) {
+                            if (_uiState.value.popupConfig.notificationsEnabled) {
+                                _uiState.update {
+                                    it.copy(
+                                        popupPrompt = PopupPromptState(
+                                            id = java.util.UUID.randomUUID().toString(),
+                                            originHost = UrlUtils.extractHost(originUrl).ifBlank { originUrl },
+                                            destinationUrl = url,
+                                            destinationHost = UrlUtils.extractHost(url).ifBlank { url },
+                                            reason = decision.reason,
+                                            eventType = decision.eventType,
+                                            actionTaken = decision.action
+                                        )
+                                    )
+                                }
+                            }
+                            return true
+                        }
+                    }
                     return false
                 }
                 // Handle external schemes (mailto, tel, intent) safely
@@ -697,6 +837,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 val safeUrl = url ?: return
                 if (safeUrl == "about:blank") return
+                userscriptEngine.updateTabUrl(tabId, safeUrl)
+                _uiState.update { it.copy(userscriptMenuCommands = it.userscriptMenuCommands.filterNot { c -> c.scriptId.isNotEmpty() }) }
                 updateTab(tabId) {
                     it.copy(
                         url = safeUrl,
@@ -707,6 +849,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         canGoForward = view?.canGoForward() ?: false,
                         updatedAt = System.currentTimeMillis()
                     )
+                }
+                if (view != null && _uiState.value.settings.javaScriptEnabled) {
+                    userscriptEngine.injectForStage(view, tabId, safeUrl, UserscriptRunAt.DOCUMENT_START)
                 }
             }
 
@@ -742,6 +887,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 // Apply non-destructive dashed amber outlines to user-marked ads (separate from ad blocker)
                 if (view != null) {
                     injectMarkedAdIndicators(view)
+                }
+                // Inject matching userscripts (document-end & document-idle)
+                if (view != null && _uiState.value.settings.javaScriptEnabled) {
+                    userscriptEngine.injectForStage(view, tabId, safeUrl, UserscriptRunAt.DOCUMENT_END)
+                    mainHandler.postDelayed({
+                        webViews[tabId]?.let { liveWv ->
+                            userscriptEngine.injectForStage(liveWv, tabId, safeUrl, UserscriptRunAt.DOCUMENT_IDLE)
+                        }
+                    }, 220L)
                 }
             }
 
@@ -797,6 +951,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     return true
                 }
                 return super.onConsoleMessage(consoleMessage)
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val ctx = view?.context ?: getApplication()
+                val originUrl = view?.url.orEmpty()
+                val tempWv = WebView(ctx).apply {
+                    settings.javaScriptEnabled = false
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            w: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val targetUrl = request?.url?.toString().orEmpty()
+                            w?.destroy()
+                            if (targetUrl.isNotBlank()) {
+                                handlePopupRequest(
+                                    originUrl = originUrl,
+                                    destinationUrl = targetUrl,
+                                    isUserGesture = isUserGesture,
+                                    isDialog = isDialog
+                                )
+                            }
+                            return true
+                        }
+                    }
+                }
+                transport.webView = tempWv
+                resultMsg.sendToTarget()
+                // Clean up temp transport if no navigation occurs promptly
+                mainHandler.postDelayed({ runCatching { tempWv.destroy() } }, 4000L)
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                val tabToClose = _uiState.value.tabs.firstOrNull { webViews[it.id] === window }
+                if (tabToClose != null && _uiState.value.tabs.size > 1) {
+                    closeTab(tabToClose.id)
+                }
             }
         }
     }
@@ -880,6 +1078,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 activeTabId = tabId,
                 activeSheet = ActiveSheet.NONE,
+                sheetBackStack = emptyList(),
                 isFloatingMenuOpen = false,
                 isAddressBarFocused = false,
                 findInPage = FindInPageState(),
@@ -898,7 +1097,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 tabs = it.tabs + copy,
                 activeTabId = copy.id,
-                activeSheet = ActiveSheet.NONE
+                activeSheet = ActiveSheet.NONE,
+                sheetBackStack = emptyList()
             )
         }
         persistTabs()
@@ -908,6 +1108,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         val tabToClose = state.tabs.firstOrNull { it.id == tabId } ?: return
         webViews.remove(tabId)?.let { vendor.destroyView(it) }
+        userscriptEngine.removeTab(tabId)
         pendingSslHandlers.remove(tabId)?.cancel()
 
         val remaining = state.tabs.filterNot { it.id == tabId }
@@ -1051,11 +1252,54 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openSheet(sheet: ActiveSheet) {
-        _uiState.update { it.copy(activeSheet = sheet, isFloatingMenuOpen = false) }
+        _uiState.update { state ->
+            if (sheet == ActiveSheet.NONE) {
+                return@update state.copy(
+                    activeSheet = ActiveSheet.NONE,
+                    sheetBackStack = emptyList(),
+                    isFloatingMenuOpen = false
+                )
+            }
+            if (state.activeSheet == sheet) {
+                return@update state.copy(isFloatingMenuOpen = false)
+            }
+            val nextStack = if (state.activeSheet != ActiveSheet.NONE) {
+                state.sheetBackStack + state.activeSheet
+            } else {
+                state.sheetBackStack
+            }
+            state.copy(
+                activeSheet = sheet,
+                sheetBackStack = nextStack,
+                isFloatingMenuOpen = false
+            )
+        }
     }
 
     fun closeSheet() {
-        _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+        _uiState.update { state ->
+            if (state.sheetBackStack.isNotEmpty()) {
+                val previous = state.sheetBackStack.last()
+                state.copy(
+                    activeSheet = previous,
+                    sheetBackStack = state.sheetBackStack.dropLast(1)
+                )
+            } else {
+                state.copy(
+                    activeSheet = ActiveSheet.NONE,
+                    sheetBackStack = emptyList()
+                )
+            }
+        }
+    }
+
+    fun dismissAllSheets() {
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveSheet.NONE,
+                sheetBackStack = emptyList()
+            )
+        }
     }
 
     fun clearStatusMessage() {
@@ -2493,6 +2737,296 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
     fun clearNetworkLog() {
         _uiState.update { it.copy(networkLog = emptyList()) }
+    }
+
+    // ---------------- Intelligent Popup Ads Blocking Agent ----------------
+
+    fun handlePopupRequest(
+        originUrl: String,
+        destinationUrl: String,
+        isUserGesture: Boolean,
+        isDialog: Boolean = false,
+        eventTypeOverride: PopupEventType? = null,
+        openInForeground: Boolean = true
+    ) {
+        if (UserscriptParser.isUserscriptUrl(destinationUrl)) {
+            fetchUserscriptForReview(destinationUrl, detectRepoSourceType(destinationUrl))
+            return
+        }
+        val decision = popupEngine.evaluate(
+            originUrl = originUrl,
+            destinationUrl = destinationUrl,
+            isUserGesture = isUserGesture,
+            isDialog = isDialog,
+            eventTypeOverride = eventTypeOverride
+        )
+        when (decision.action) {
+            PopupDecisionAction.ALLOW -> {
+                if (openInForeground) {
+                    createNewTab(url = destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+                } else {
+                    openUrlInBackgroundTab(destinationUrl)
+                }
+            }
+            PopupDecisionAction.BLOCK, PopupDecisionAction.ASK_USER -> {
+                if (_uiState.value.popupConfig.notificationsEnabled) {
+                    _uiState.update {
+                        it.copy(
+                            popupPrompt = PopupPromptState(
+                                id = java.util.UUID.randomUUID().toString(),
+                                originHost = UrlUtils.extractHost(originUrl).ifBlank { originUrl },
+                                destinationUrl = destinationUrl,
+                                destinationHost = UrlUtils.extractHost(destinationUrl).ifBlank { destinationUrl },
+                                reason = decision.reason,
+                                eventType = decision.eventType,
+                                actionTaken = decision.action
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun allowPopupOnce(prompt: PopupPromptState) {
+        popupEngine.grantAllowOnce(prompt.originHost, prompt.destinationHost)
+        _uiState.update { it.copy(popupPrompt = null) }
+        createNewTab(url = prompt.destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+    }
+
+    fun alwaysAllowPopupDomain(prompt: PopupPromptState) {
+        addPopupAllowlist(prompt.destinationHost)
+        _uiState.update { it.copy(popupPrompt = null) }
+        createNewTab(url = prompt.destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+    }
+
+    fun dismissPopupPrompt() {
+        _uiState.update { it.copy(popupPrompt = null) }
+    }
+
+    fun updatePopupConfig(transform: (PopupConfig) -> PopupConfig) {
+        viewModelScope.launch { settingsStore.updatePopupConfig(transform) }
+    }
+
+    fun addPopupAllowlist(rawDomain: String) {
+        val clean = UrlUtils.extractHost(rawDomain).ifBlank { rawDomain }.trim().lowercase().removePrefix("www.")
+        if (clean.isBlank()) return
+        updatePopupConfig { cfg ->
+            cfg.copy(allowlist = cfg.allowlist + clean, blocklist = cfg.blocklist - clean)
+        }
+        showStatus("Allowed popups for $clean")
+    }
+
+    fun removePopupAllowlist(domain: String) {
+        updatePopupConfig { it.copy(allowlist = it.allowlist - domain) }
+    }
+
+    fun addPopupBlocklist(rawDomain: String) {
+        val clean = UrlUtils.extractHost(rawDomain).ifBlank { rawDomain }.trim().lowercase().removePrefix("www.")
+        if (clean.isBlank()) return
+        updatePopupConfig { cfg ->
+            cfg.copy(blocklist = cfg.blocklist + clean, allowlist = cfg.allowlist - clean)
+        }
+        showStatus("Blocked popups for $clean")
+    }
+
+    fun removePopupBlocklist(domain: String) {
+        updatePopupConfig { it.copy(blocklist = it.blocklist - domain) }
+    }
+
+    fun clearPopupHistory() {
+        popupEngine.clearHistory()
+    }
+
+    fun resetPopupRules() {
+        viewModelScope.launch { settingsStore.updatePopupConfig { PopupConfig() } }
+        popupEngine.clearHistory()
+        showStatus("Popup protection rules reset")
+    }
+
+    // ---------------- Customizable Browser Layout ----------------
+
+    fun updateBrowserLayout(transform: (BrowserLayoutConfig) -> BrowserLayoutConfig) {
+        viewModelScope.launch { settingsStore.updateBrowserLayoutConfig(transform) }
+    }
+
+    fun resetBrowserLayout() {
+        viewModelScope.launch { settingsStore.updateBrowserLayoutConfig { BrowserLayoutConfig() } }
+        showStatus("Browser layout reset to default")
+    }
+
+    // ---------------- Native Userscript Manager ----------------
+
+    private fun detectRepoSourceType(url: String): UserscriptSourceType {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("greasyfork.org") -> UserscriptSourceType.GREASY_FORK
+            lower.contains("openuserjs.org") -> UserscriptSourceType.OPEN_USER_JS
+            lower.contains("scriptcat.org") -> UserscriptSourceType.SCRIPT_CAT
+            else -> UserscriptSourceType.DIRECT_URL
+        }
+    }
+
+    fun fetchUserscriptForReview(url: String, sourceType: UserscriptSourceType) {
+        showStatus("Fetching userscript for review...")
+        viewModelScope.launch {
+            userscriptUpdater.fetchScriptCode(url).onSuccess { code ->
+                val meta = UserscriptParser.parseMetadata(code)
+                val existing = _uiState.value.userscripts.firstOrNull {
+                    it.sourceUrl == url ||
+                        (it.metadata.namespace == meta.namespace && it.metadata.name == meta.name)
+                }
+                _uiState.update {
+                    it.copy(
+                        pendingUserscriptInstall = PendingUserscriptInstall(
+                            metadata = meta,
+                            code = code,
+                            sourceType = sourceType,
+                            sourceUrl = url,
+                            isUpdateForScriptId = existing?.id
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                showStatus("Failed to load script: ${err.message ?: "network error"}")
+            }
+        }
+    }
+
+    fun stageRawUserscriptForReview(rawCode: String, sourceType: UserscriptSourceType, sourceUrl: String?, editingId: String? = null) {
+        val meta = UserscriptParser.parseMetadata(rawCode)
+        _uiState.update {
+            it.copy(
+                pendingUserscriptInstall = PendingUserscriptInstall(
+                    metadata = meta,
+                    code = rawCode,
+                    sourceType = sourceType,
+                    sourceUrl = sourceUrl,
+                    isUpdateForScriptId = editingId
+                )
+            )
+        }
+    }
+
+    fun confirmUserscriptInstall(approvedPermissions: Set<UserscriptPermission>) {
+        val pending = _uiState.value.pendingUserscriptInstall ?: return
+        val existingId = pending.isUpdateForScriptId
+        val nextList = if (existingId != null && _uiState.value.userscripts.any { it.id == existingId }) {
+            _uiState.value.userscripts.map { existing ->
+                if (existing.id == existingId) {
+                    existing.copy(
+                        metadata = pending.metadata,
+                        code = pending.code,
+                        sourceUrl = pending.sourceUrl ?: existing.sourceUrl,
+                        grantedPermissions = approvedPermissions,
+                        updatedAtMs = System.currentTimeMillis(),
+                        availableVersion = null,
+                        lastError = null
+                    )
+                } else existing
+            }
+        } else {
+            val newRecord = UserscriptRecord(
+                metadata = pending.metadata,
+                code = pending.code,
+                enabled = true,
+                sourceType = pending.sourceType,
+                sourceUrl = pending.sourceUrl,
+                grantedPermissions = approvedPermissions
+            )
+            listOf(newRecord) + _uiState.value.userscripts
+        }
+        persistUserscripts(nextList)
+        _uiState.update { it.copy(pendingUserscriptInstall = null) }
+        showStatus("Saved userscript: ${pending.metadata.name}")
+    }
+
+    fun cancelUserscriptInstall() {
+        _uiState.update { it.copy(pendingUserscriptInstall = null) }
+    }
+
+    fun toggleUserscript(scriptId: String, enabled: Boolean) {
+        updateUserscriptRecord(scriptId) { it.copy(enabled = enabled) }
+    }
+
+    fun deleteUserscript(scriptId: String) {
+        val next = _uiState.value.userscripts.filterNot { it.id == scriptId }
+        userscriptStore.clearScriptStorage(scriptId)
+        persistUserscripts(next)
+        showStatus("Userscript removed")
+    }
+
+    fun clearUserscriptStorage(scriptId: String) {
+        userscriptStore.clearScriptStorage(scriptId)
+        showStatus("Script storage cleared")
+    }
+
+    fun toggleUserscriptPermission(scriptId: String, permission: UserscriptPermission, granted: Boolean) {
+        updateUserscriptRecord(scriptId) { rec ->
+            val perms = if (granted) rec.grantedPermissions + permission else rec.grantedPermissions - permission
+            rec.copy(grantedPermissions = perms)
+        }
+    }
+
+    fun updateUserscriptSettings(transform: (UserscriptSettings) -> UserscriptSettings) {
+        viewModelScope.launch { settingsStore.updateUserscriptSettings(transform) }
+    }
+
+    fun addGlobalUserscriptDisabledHost(rawHost: String) {
+        val clean = UrlUtils.extractHost(rawHost).ifBlank { rawHost }.trim().lowercase().removePrefix("www.")
+        if (clean.isBlank()) return
+        updateUserscriptSettings { it.copy(disabledHosts = it.disabledHosts + clean) }
+    }
+
+    fun removeGlobalUserscriptDisabledHost(host: String) {
+        updateUserscriptSettings { it.copy(disabledHosts = it.disabledHosts - host) }
+    }
+
+    fun checkAllUserscriptUpdates() {
+        val list = _uiState.value.userscripts
+        if (list.isEmpty()) return
+        _uiState.update { it.copy(isCheckingScriptUpdates = true) }
+        viewModelScope.launch {
+            var updatesFound = 0
+            val updatedList = list.map { script ->
+                val result = userscriptUpdater.checkForUpdate(script)
+                if (result.updated) updatesFound++
+                script.copy(
+                    lastUpdateCheckMs = System.currentTimeMillis(),
+                    availableVersion = if (result.updated) result.latestVersion else null
+                )
+            }
+            persistUserscripts(updatedList)
+            _uiState.update { it.copy(isCheckingScriptUpdates = false) }
+            showStatus(if (updatesFound > 0) "$updatesFound script update(s) available" else "All userscripts are up to date")
+        }
+    }
+
+    fun downloadUserscriptUpdate(script: UserscriptRecord) {
+        viewModelScope.launch {
+            userscriptUpdater.downloadUpdate(script).onSuccess { pending ->
+                _uiState.update { it.copy(pendingUserscriptInstall = pending) }
+            }.onFailure { err ->
+                showStatus("Update failed: ${err.message ?: "network error"}")
+            }
+        }
+    }
+
+    fun runUserscriptMenuCommand(cmd: UserscriptMenuCommand) {
+        val activeWv = _uiState.value.activeTab?.let { webViews[it.id] } ?: return
+        userscriptEngine.invokeMenuCommand(activeWv, cmd.scriptId, cmd.commandId)
+        dismissAllSheets()
+    }
+
+    private fun updateUserscriptRecord(scriptId: String, transform: (UserscriptRecord) -> UserscriptRecord) {
+        val next = _uiState.value.userscripts.map { if (it.id == scriptId) transform(it) else it }
+        persistUserscripts(next)
+    }
+
+    private fun persistUserscripts(list: List<UserscriptRecord>) {
+        userscriptEngine.updateState(list, _uiState.value.userscriptSettings)
+        _uiState.update { it.copy(userscripts = list) }
+        viewModelScope.launch(Dispatchers.IO) { userscriptStore.saveScripts(list) }
     }
 
     override fun onCleared() {

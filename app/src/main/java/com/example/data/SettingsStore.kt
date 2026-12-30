@@ -7,10 +7,14 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.AddressBarAlignment
+import com.example.core.AddressBarPosition
+import com.example.core.BrowserLayoutConfig
 import com.example.core.BrowserSettings
 import com.example.core.GROWZER_HOME_URL
 import com.example.core.HomepageBgPreset
 import com.example.core.HomepageConfig
+import com.example.core.NavLayoutStyle
 import com.example.core.OrientationMode
 import com.example.core.SearchEngine
 import com.example.core.ShortcutLayout
@@ -24,8 +28,11 @@ import com.example.privacy.dns.DnsFilterCategory
 import com.example.privacy.dns.DnsMode
 import com.example.privacy.dns.DnsProtocol
 import com.example.privacy.dns.DnsProviderPreset
+import com.example.privacy.popup.PopupConfig
+import com.example.privacy.popup.PopupMode
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
+import com.example.userscripts.UserscriptSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -88,12 +95,47 @@ class SettingsStore(private val context: Context) {
         val AB_AUTO_UPDATE = booleanPreferencesKey("ab_auto_update")
         val AB_ENABLED_CATEGORIES = stringPreferencesKey("ab_enabled_categories")
         val AB_ACTIVE_PRESET = stringPreferencesKey("ab_active_preset")
+
+        // Intelligent Popup Ads Blocking Agent Keys
+        val POPUP_ENABLED = booleanPreferencesKey("popup_enabled")
+        val POPUP_MODE = stringPreferencesKey("popup_mode")
+        val POPUP_BLOCK_POPUNDER = booleanPreferencesKey("popup_block_popunder")
+        val POPUP_BLOCK_AUTO_REDIRECTS = booleanPreferencesKey("popup_block_auto_redirects")
+        val POPUP_SUSPICIOUS_DETECTION = booleanPreferencesKey("popup_suspicious_detection")
+        val POPUP_NOTIFICATIONS = booleanPreferencesKey("popup_notifications")
+        val POPUP_ALLOWLIST = stringPreferencesKey("popup_allowlist")
+        val POPUP_BLOCKLIST = stringPreferencesKey("popup_blocklist")
+
+        // Browser Layout & Address Bar Customization Keys
+        val LAYOUT_ADDRESS_BAR_POS = stringPreferencesKey("layout_address_bar_pos")
+        val LAYOUT_NAV_STYLE = stringPreferencesKey("layout_nav_style")
+        val LAYOUT_BAR_ALIGNMENT = stringPreferencesKey("layout_bar_alignment")
+        val LAYOUT_BAR_WIDTH_PCT = intPreferencesKey("layout_bar_width_pct")
+        val LAYOUT_BAR_VISIBLE = booleanPreferencesKey("layout_bar_visible")
+        val LAYOUT_NAV_VISIBLE = booleanPreferencesKey("layout_nav_visible")
+        val LAYOUT_SHOW_HOME = booleanPreferencesKey("layout_show_home")
+        val LAYOUT_SHOW_BACK = booleanPreferencesKey("layout_show_back")
+        val LAYOUT_SHOW_FORWARD = booleanPreferencesKey("layout_show_forward")
+        val LAYOUT_SHOW_RELOAD = booleanPreferencesKey("layout_show_reload")
+        val LAYOUT_SHOW_TABS = booleanPreferencesKey("layout_show_tabs")
+        val LAYOUT_SHOW_BOOKMARKS = booleanPreferencesKey("layout_show_bookmarks")
+        val LAYOUT_SHOW_MENU = booleanPreferencesKey("layout_show_menu")
+
+        // Userscript Global Settings Keys
+        val US_GLOBAL_ENABLED = booleanPreferencesKey("us_global_enabled")
+        val US_AUTO_UPDATE = booleanPreferencesKey("us_auto_update")
+        val US_ALLOW_INTERNAL = booleanPreferencesKey("us_allow_internal")
+        val US_STRICT_PERMS = booleanPreferencesKey("us_strict_perms")
+        val US_DISABLED_HOSTS = stringPreferencesKey("us_disabled_hosts")
     }
 
     val settingsFlow: Flow<BrowserSettings> = context.growzerPrefs.data.map(::readBrowserSettings)
     val homepageConfigFlow: Flow<HomepageConfig> = context.growzerPrefs.data.map(::readHomepageConfig)
     val dnsConfigFlow: Flow<DnsConfig> = context.growzerPrefs.data.map(::readDnsConfig)
     val adBlockConfigFlow: Flow<AdBlockConfig> = context.growzerPrefs.data.map(::readAdBlockConfig)
+    val popupConfigFlow: Flow<PopupConfig> = context.growzerPrefs.data.map(::readPopupConfig)
+    val browserLayoutFlow: Flow<BrowserLayoutConfig> = context.growzerPrefs.data.map(::readBrowserLayoutConfig)
+    val userscriptSettingsFlow: Flow<UserscriptSettings> = context.growzerPrefs.data.map(::readUserscriptSettings)
 
     private fun readBrowserSettings(prefs: Preferences): BrowserSettings = BrowserSettings(
         themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.id),
@@ -259,6 +301,103 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.AB_AUTO_UPDATE] = next.autoUpdateEnabled
             prefs[Keys.AB_ENABLED_CATEGORIES] = next.enabledCategories.joinToString(",") { it.id }
             prefs[Keys.AB_ACTIVE_PRESET] = next.activePreset.id
+        }
+    }
+
+    private fun readPopupConfig(prefs: Preferences): PopupConfig {
+        fun parseSet(raw: String?): Set<String> =
+            if (raw.isNullOrBlank()) emptySet()
+            else raw.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
+        return PopupConfig(
+            enabled = prefs[Keys.POPUP_ENABLED] ?: true,
+            mode = PopupMode.fromId(prefs[Keys.POPUP_MODE] ?: PopupMode.SMART.id),
+            blockPopUnder = prefs[Keys.POPUP_BLOCK_POPUNDER] ?: true,
+            blockAutoRedirects = prefs[Keys.POPUP_BLOCK_AUTO_REDIRECTS] ?: true,
+            suspiciousDetection = prefs[Keys.POPUP_SUSPICIOUS_DETECTION] ?: true,
+            notificationsEnabled = prefs[Keys.POPUP_NOTIFICATIONS] ?: true,
+            allowlist = parseSet(prefs[Keys.POPUP_ALLOWLIST]),
+            blocklist = parseSet(prefs[Keys.POPUP_BLOCKLIST])
+        )
+    }
+
+    suspend fun updatePopupConfig(transform: (PopupConfig) -> PopupConfig) {
+        context.growzerPrefs.edit { prefs ->
+            val next = transform(readPopupConfig(prefs))
+            prefs[Keys.POPUP_ENABLED] = next.enabled
+            prefs[Keys.POPUP_MODE] = next.mode.id
+            prefs[Keys.POPUP_BLOCK_POPUNDER] = next.blockPopUnder
+            prefs[Keys.POPUP_BLOCK_AUTO_REDIRECTS] = next.blockAutoRedirects
+            prefs[Keys.POPUP_SUSPICIOUS_DETECTION] = next.suspiciousDetection
+            prefs[Keys.POPUP_NOTIFICATIONS] = next.notificationsEnabled
+            prefs[Keys.POPUP_ALLOWLIST] = next.allowlist.joinToString(",")
+            prefs[Keys.POPUP_BLOCKLIST] = next.blocklist.joinToString(",")
+            prefs[Keys.BLOCK_POPUPS] = next.enabled
+        }
+    }
+
+    private fun readBrowserLayoutConfig(prefs: Preferences): BrowserLayoutConfig = BrowserLayoutConfig(
+        addressBarPosition = AddressBarPosition.fromId(
+            prefs[Keys.LAYOUT_ADDRESS_BAR_POS] ?: AddressBarPosition.TOP.id
+        ),
+        navLayoutStyle = NavLayoutStyle.fromId(
+            prefs[Keys.LAYOUT_NAV_STYLE] ?: NavLayoutStyle.STANDARD.id
+        ),
+        addressBarAlignment = AddressBarAlignment.fromId(
+            prefs[Keys.LAYOUT_BAR_ALIGNMENT] ?: AddressBarAlignment.CENTER.id
+        ),
+        addressBarWidthPercent = (prefs[Keys.LAYOUT_BAR_WIDTH_PCT] ?: 100).coerceIn(70, 100),
+        addressBarVisible = prefs[Keys.LAYOUT_BAR_VISIBLE] ?: true,
+        navToolbarVisible = prefs[Keys.LAYOUT_NAV_VISIBLE] ?: true,
+        showHomeButton = prefs[Keys.LAYOUT_SHOW_HOME] ?: true,
+        showBackButton = prefs[Keys.LAYOUT_SHOW_BACK] ?: true,
+        showForwardButton = prefs[Keys.LAYOUT_SHOW_FORWARD] ?: true,
+        showReloadButton = prefs[Keys.LAYOUT_SHOW_RELOAD] ?: true,
+        showTabsButton = prefs[Keys.LAYOUT_SHOW_TABS] ?: true,
+        showBookmarksButton = prefs[Keys.LAYOUT_SHOW_BOOKMARKS] ?: false,
+        showMenuButton = prefs[Keys.LAYOUT_SHOW_MENU] ?: true
+    )
+
+    suspend fun updateBrowserLayoutConfig(transform: (BrowserLayoutConfig) -> BrowserLayoutConfig) {
+        context.growzerPrefs.edit { prefs ->
+            val next = transform(readBrowserLayoutConfig(prefs))
+            prefs[Keys.LAYOUT_ADDRESS_BAR_POS] = next.addressBarPosition.id
+            prefs[Keys.LAYOUT_NAV_STYLE] = next.navLayoutStyle.id
+            prefs[Keys.LAYOUT_BAR_ALIGNMENT] = next.addressBarAlignment.id
+            prefs[Keys.LAYOUT_BAR_WIDTH_PCT] = next.addressBarWidthPercent.coerceIn(70, 100)
+            prefs[Keys.LAYOUT_BAR_VISIBLE] = next.addressBarVisible
+            prefs[Keys.LAYOUT_NAV_VISIBLE] = next.navToolbarVisible
+            prefs[Keys.LAYOUT_SHOW_HOME] = next.showHomeButton
+            prefs[Keys.LAYOUT_SHOW_BACK] = next.showBackButton
+            prefs[Keys.LAYOUT_SHOW_FORWARD] = next.showForwardButton
+            prefs[Keys.LAYOUT_SHOW_RELOAD] = next.showReloadButton
+            prefs[Keys.LAYOUT_SHOW_TABS] = next.showTabsButton
+            prefs[Keys.LAYOUT_SHOW_BOOKMARKS] = next.showBookmarksButton
+            prefs[Keys.LAYOUT_SHOW_MENU] = next.showMenuButton
+        }
+    }
+
+    private fun readUserscriptSettings(prefs: Preferences): UserscriptSettings {
+        val rawHosts = prefs[Keys.US_DISABLED_HOSTS]
+        val disabled = if (rawHosts.isNullOrBlank()) emptySet()
+        else rawHosts.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        return UserscriptSettings(
+            globalEnabled = prefs[Keys.US_GLOBAL_ENABLED] ?: true,
+            autoCheckUpdates = prefs[Keys.US_AUTO_UPDATE] ?: false,
+            allowOnInternalPages = prefs[Keys.US_ALLOW_INTERNAL] ?: false,
+            strictPermissionChecks = prefs[Keys.US_STRICT_PERMS] ?: true,
+            disabledHosts = disabled
+        )
+    }
+
+    suspend fun updateUserscriptSettings(transform: (UserscriptSettings) -> UserscriptSettings) {
+        context.growzerPrefs.edit { prefs ->
+            val next = transform(readUserscriptSettings(prefs))
+            prefs[Keys.US_GLOBAL_ENABLED] = next.globalEnabled
+            prefs[Keys.US_AUTO_UPDATE] = next.autoCheckUpdates
+            prefs[Keys.US_ALLOW_INTERNAL] = next.allowOnInternalPages
+            prefs[Keys.US_STRICT_PERMS] = next.strictPermissionChecks
+            prefs[Keys.US_DISABLED_HOSTS] = next.disabledHosts.joinToString(",")
         }
     }
 }
