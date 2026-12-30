@@ -28,6 +28,7 @@ import com.example.privacy.dns.DnsFilterCategory
 import com.example.privacy.dns.DnsMode
 import com.example.privacy.dns.DnsProtocol
 import com.example.privacy.dns.DnsProviderPreset
+import com.example.privacy.popup.DomainProtectionProfile
 import com.example.privacy.popup.PopupConfig
 import com.example.privacy.popup.PopupMode
 import com.example.ui.theme.AccentPreset
@@ -35,6 +36,7 @@ import com.example.ui.theme.ThemeMode
 import com.example.userscripts.UserscriptSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.growzerPrefs by preferencesDataStore(name = "growzer_settings")
 
@@ -99,12 +101,29 @@ class SettingsStore(private val context: Context) {
         // Intelligent Popup Ads Blocking Agent Keys
         val POPUP_ENABLED = booleanPreferencesKey("popup_enabled")
         val POPUP_MODE = stringPreferencesKey("popup_mode")
+        val POPUP_BLOCK_NEW_WINDOWS = booleanPreferencesKey("popup_block_new_windows")
         val POPUP_BLOCK_POPUNDER = booleanPreferencesKey("popup_block_popunder")
+        val POPUP_USER_GESTURE = booleanPreferencesKey("popup_user_gesture")
         val POPUP_BLOCK_AUTO_REDIRECTS = booleanPreferencesKey("popup_block_auto_redirects")
+        val POPUP_DETECT_CHAINS = booleanPreferencesKey("popup_detect_chains")
+        val POPUP_REDIRECT_NOTIFICATIONS = booleanPreferencesKey("popup_redirect_notifications")
+        val POPUP_BLOCK_INPAGE = booleanPreferencesKey("popup_block_inpage")
+        val POPUP_DETECT_FULLSCREEN = booleanPreferencesKey("popup_detect_fullscreen")
+        val POPUP_DETECT_MODALS = booleanPreferencesKey("popup_detect_modals")
+        val POPUP_BLOCK_STICKY = booleanPreferencesKey("popup_block_sticky")
+        val POPUP_BLOCK_FLOATING = booleanPreferencesKey("popup_block_floating")
+        val POPUP_DETECT_CLICK_LAYERS = booleanPreferencesKey("popup_detect_click_layers")
+        val POPUP_DETECT_WIDGETS = booleanPreferencesKey("popup_detect_widgets")
+        val POPUP_SMART_CLOSE = booleanPreferencesKey("popup_smart_close")
+        val POPUP_PROTECT_VIDEO = booleanPreferencesKey("popup_protect_video")
+        val POPUP_LOCAL_LEARNING = booleanPreferencesKey("popup_local_learning")
         val POPUP_SUSPICIOUS_DETECTION = booleanPreferencesKey("popup_suspicious_detection")
         val POPUP_NOTIFICATIONS = booleanPreferencesKey("popup_notifications")
         val POPUP_ALLOWLIST = stringPreferencesKey("popup_allowlist")
         val POPUP_BLOCKLIST = stringPreferencesKey("popup_blocklist")
+        val POPUP_DOMAIN_PROFILES = stringPreferencesKey("popup_domain_profiles")
+        val POPUP_LEARNED_BLOCKED = stringPreferencesKey("popup_learned_blocked")
+        val POPUP_LEARNED_ALLOWED = stringPreferencesKey("popup_learned_allowed")
 
         // Browser Layout & Address Bar Customization Keys
         val LAYOUT_ADDRESS_BAR_POS = stringPreferencesKey("layout_address_bar_pos")
@@ -307,17 +326,61 @@ class SettingsStore(private val context: Context) {
     private fun readPopupConfig(prefs: Preferences): PopupConfig {
         fun parseSet(raw: String?): Set<String> =
             if (raw.isNullOrBlank()) emptySet()
+            else raw.split('\n').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
+        fun parseCommaSet(raw: String?): Set<String> =
+            if (raw.isNullOrBlank()) emptySet()
             else raw.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
+        val profiles = runCatching {
+            val raw = prefs[Keys.POPUP_DOMAIN_PROFILES] ?: return@runCatching emptyMap()
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { host ->
+                    val p = obj.optJSONObject(host) ?: return@forEach
+                    put(
+                        host.lowercase(),
+                        DomainProtectionProfile(
+                            allowPopups = p.optBoolean("allowPopups", false),
+                            allowRedirects = p.optBoolean("allowRedirects", false),
+                            allowInPageAds = p.optBoolean("allowInPageAds", false),
+                            allowOverlays = p.optBoolean("allowOverlays", false),
+                            allowBanners = p.optBoolean("allowBanners", false),
+                            allowNetworkAds = p.optBoolean("allowNetworkAds", false),
+                            allowClickProtectionDisabled = p.optBoolean("allowClickProtectionDisabled", false),
+                            allowVideoAds = p.optBoolean("allowVideoAds", false)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyMap())
 
         return PopupConfig(
             enabled = prefs[Keys.POPUP_ENABLED] ?: true,
             mode = PopupMode.fromId(prefs[Keys.POPUP_MODE] ?: PopupMode.SMART.id),
-            blockPopUnder = prefs[Keys.POPUP_BLOCK_POPUNDER] ?: true,
-            blockAutoRedirects = prefs[Keys.POPUP_BLOCK_AUTO_REDIRECTS] ?: true,
-            suspiciousDetection = prefs[Keys.POPUP_SUSPICIOUS_DETECTION] ?: true,
             notificationsEnabled = prefs[Keys.POPUP_NOTIFICATIONS] ?: true,
-            allowlist = parseSet(prefs[Keys.POPUP_ALLOWLIST]),
-            blocklist = parseSet(prefs[Keys.POPUP_BLOCKLIST])
+            blockNewWindows = prefs[Keys.POPUP_BLOCK_NEW_WINDOWS] ?: true,
+            blockPopUnder = prefs[Keys.POPUP_BLOCK_POPUNDER] ?: true,
+            userGestureValidation = prefs[Keys.POPUP_USER_GESTURE] ?: true,
+            blockAutoRedirects = prefs[Keys.POPUP_BLOCK_AUTO_REDIRECTS] ?: true,
+            detectRedirectChains = prefs[Keys.POPUP_DETECT_CHAINS] ?: true,
+            redirectNotifications = prefs[Keys.POPUP_REDIRECT_NOTIFICATIONS] ?: true,
+            blockInPageAds = prefs[Keys.POPUP_BLOCK_INPAGE] ?: true,
+            detectFullScreenOverlays = prefs[Keys.POPUP_DETECT_FULLSCREEN] ?: true,
+            detectModalAds = prefs[Keys.POPUP_DETECT_MODALS] ?: true,
+            blockStickyAds = prefs[Keys.POPUP_BLOCK_STICKY] ?: true,
+            blockFloatingBanners = prefs[Keys.POPUP_BLOCK_FLOATING] ?: true,
+            detectSuspiciousClickLayers = prefs[Keys.POPUP_DETECT_CLICK_LAYERS] ?: true,
+            detectThirdPartyWidgets = prefs[Keys.POPUP_DETECT_WIDGETS] ?: true,
+            smartCloseButtonDetection = prefs[Keys.POPUP_SMART_CLOSE] ?: true,
+            protectVideoAds = prefs[Keys.POPUP_PROTECT_VIDEO] ?: true,
+            suspiciousDetection = prefs[Keys.POPUP_SUSPICIOUS_DETECTION] ?: true,
+            localLearningEnabled = prefs[Keys.POPUP_LOCAL_LEARNING] ?: true,
+            allowlist = parseCommaSet(prefs[Keys.POPUP_ALLOWLIST]),
+            blocklist = parseCommaSet(prefs[Keys.POPUP_BLOCKLIST]),
+            domainProfiles = profiles,
+            learnedBlockedSignatures = parseSet(prefs[Keys.POPUP_LEARNED_BLOCKED]),
+            learnedAllowedSignatures = parseSet(prefs[Keys.POPUP_LEARNED_ALLOWED])
         )
     }
 
@@ -326,12 +389,45 @@ class SettingsStore(private val context: Context) {
             val next = transform(readPopupConfig(prefs))
             prefs[Keys.POPUP_ENABLED] = next.enabled
             prefs[Keys.POPUP_MODE] = next.mode.id
-            prefs[Keys.POPUP_BLOCK_POPUNDER] = next.blockPopUnder
-            prefs[Keys.POPUP_BLOCK_AUTO_REDIRECTS] = next.blockAutoRedirects
-            prefs[Keys.POPUP_SUSPICIOUS_DETECTION] = next.suspiciousDetection
             prefs[Keys.POPUP_NOTIFICATIONS] = next.notificationsEnabled
+            prefs[Keys.POPUP_BLOCK_NEW_WINDOWS] = next.blockNewWindows
+            prefs[Keys.POPUP_BLOCK_POPUNDER] = next.blockPopUnder
+            prefs[Keys.POPUP_USER_GESTURE] = next.userGestureValidation
+            prefs[Keys.POPUP_BLOCK_AUTO_REDIRECTS] = next.blockAutoRedirects
+            prefs[Keys.POPUP_DETECT_CHAINS] = next.detectRedirectChains
+            prefs[Keys.POPUP_REDIRECT_NOTIFICATIONS] = next.redirectNotifications
+            prefs[Keys.POPUP_BLOCK_INPAGE] = next.blockInPageAds
+            prefs[Keys.POPUP_DETECT_FULLSCREEN] = next.detectFullScreenOverlays
+            prefs[Keys.POPUP_DETECT_MODALS] = next.detectModalAds
+            prefs[Keys.POPUP_BLOCK_STICKY] = next.blockStickyAds
+            prefs[Keys.POPUP_BLOCK_FLOATING] = next.blockFloatingBanners
+            prefs[Keys.POPUP_DETECT_CLICK_LAYERS] = next.detectSuspiciousClickLayers
+            prefs[Keys.POPUP_DETECT_WIDGETS] = next.detectThirdPartyWidgets
+            prefs[Keys.POPUP_SMART_CLOSE] = next.smartCloseButtonDetection
+            prefs[Keys.POPUP_PROTECT_VIDEO] = next.protectVideoAds
+            prefs[Keys.POPUP_LOCAL_LEARNING] = next.localLearningEnabled
+            prefs[Keys.POPUP_SUSPICIOUS_DETECTION] = next.suspiciousDetection
             prefs[Keys.POPUP_ALLOWLIST] = next.allowlist.joinToString(",")
             prefs[Keys.POPUP_BLOCKLIST] = next.blocklist.joinToString(",")
+            val profilesObj = JSONObject()
+            next.domainProfiles.forEach { (host, p) ->
+                profilesObj.put(
+                    host.lowercase(),
+                    JSONObject().apply {
+                        put("allowPopups", p.allowPopups)
+                        put("allowRedirects", p.allowRedirects)
+                        put("allowInPageAds", p.allowInPageAds)
+                        put("allowOverlays", p.allowOverlays)
+                        put("allowBanners", p.allowBanners)
+                        put("allowNetworkAds", p.allowNetworkAds)
+                        put("allowClickProtectionDisabled", p.allowClickProtectionDisabled)
+                        put("allowVideoAds", p.allowVideoAds)
+                    }
+                )
+            }
+            prefs[Keys.POPUP_DOMAIN_PROFILES] = profilesObj.toString()
+            prefs[Keys.POPUP_LEARNED_BLOCKED] = next.learnedBlockedSignatures.take(200).joinToString("\n")
+            prefs[Keys.POPUP_LEARNED_ALLOWED] = next.learnedAllowedSignatures.take(200).joinToString("\n")
             prefs[Keys.BLOCK_POPUPS] = next.enabled
         }
     }

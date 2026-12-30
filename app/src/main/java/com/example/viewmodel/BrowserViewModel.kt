@@ -19,6 +19,7 @@ import android.print.PrintManager
 import android.speech.tts.TextToSpeech
 import android.view.MotionEvent
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -86,11 +87,16 @@ import com.example.core.AddressBarPosition
 import com.example.core.BrowserLayoutConfig
 import com.example.privacy.dns.PrivateDnsManager
 import com.example.privacy.dns.WebViewDnsProxyBridge
+import com.example.privacy.popup.AdClassification
+import com.example.privacy.popup.DomainProtectionProfile
+import com.example.privacy.popup.ElementInspectionCandidate
+import com.example.privacy.popup.InPageProtectionScriptBuilder
 import com.example.privacy.popup.PopupConfig
 import com.example.privacy.popup.PopupDecisionAction
 import com.example.privacy.popup.PopupEventType
 import com.example.privacy.popup.PopupPromptState
 import com.example.privacy.popup.PopupProtectionEngine
+import com.example.privacy.popup.ProtectionCategory
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
 import com.example.userscripts.PendingUserscriptInstall
@@ -320,6 +326,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            popupEngine.stats.collect { stats ->
+                _uiState.update { it.copy(protectionStats = stats) }
+            }
+        }
+        viewModelScope.launch {
             settingsStore.browserLayoutFlow.collect { layout ->
                 _uiState.update { it.copy(layoutConfig = layout) }
             }
@@ -432,6 +443,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         wv.addJavascriptInterface(
             userscriptEngine.createBridge(tab.id, wv),
             UserscriptExecutionEngine.BRIDGE_NAME
+        )
+        wv.addJavascriptInterface(
+            GrowzerAdGuardBridge(tab.id, wv),
+            InPageProtectionScriptBuilder.BRIDGE_NAME
         )
         wv.webViewClient = createWebViewClient(tab.id)
         wv.webChromeClient = createWebChromeClient(tab.id)
@@ -735,8 +750,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     return null
                 }
                 val tab = _uiState.value.tabs.firstOrNull { it.id == tabId }
-                val siteBlocking = !(tab?.blockingDisabledForSite ?: false)
                 val pageHost = UrlUtils.extractHost(tab?.url ?: reqUrl)
+                val profileAllowsNetwork = popupEngine.profileForHost(pageHost)?.allowNetworkAds == true
+                val siteBlocking = !(tab?.blockingDisabledForSite ?: false) && !profileAllowsNetwork
                 val decision = adBlockEngine.evaluateRequest(
                     requestUrl = reqUrl,
                     pageHost = pageHost,
@@ -752,6 +768,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     reason = decision.reason
                 )
                 val snapshot = if (decision.shouldBlock) adBlockEngine.snapshotStats() else null
+                if (decision.shouldBlock) {
+                    popupEngine.recordNetworkAdBlocked(
+                        pageHost = pageHost,
+                        requestUrl = reqUrl,
+                        reason = decision.reason ?: "Ad filter rule"
+                    )
+                }
                 if (decision.shouldBlock && pendingStatsFlushCount.incrementAndGet() >= 5) {
                     pendingStatsFlushCount.set(0)
                     snapshot?.let { snap ->
@@ -794,14 +817,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (isRedirect && !hasGesture && originUrl.isNotBlank() && originUrl != url &&
                         url.startsWith("http", true) && _uiState.value.popupConfig.enabled
                     ) {
-                        val decision = popupEngine.evaluate(
+                        val decision = popupEngine.evaluateRedirect(
+                            tabId = tabId,
                             originUrl = originUrl,
                             destinationUrl = url,
-                            isUserGesture = false,
-                            eventTypeOverride = PopupEventType.AUTO_REDIRECT
+                            isRedirect = true,
+                            hasGesture = false
                         )
                         if (decision.action == PopupDecisionAction.BLOCK || decision.action == PopupDecisionAction.ASK_USER) {
-                            if (_uiState.value.popupConfig.notificationsEnabled) {
+                            val popupCfg = _uiState.value.popupConfig
+                            if (popupCfg.notificationsEnabled && popupCfg.redirectNotifications) {
                                 _uiState.update {
                                     it.copy(
                                         popupPrompt = PopupPromptState(
@@ -811,7 +836,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                             destinationHost = UrlUtils.extractHost(url).ifBlank { url },
                                             reason = decision.reason,
                                             eventType = decision.eventType,
-                                            actionTaken = decision.action
+                                            actionTaken = decision.action,
+                                            canGoBack = view?.canGoBack() == true
                                         )
                                     )
                                 }
@@ -887,6 +913,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 // Apply non-destructive dashed amber outlines to user-marked ads (separate from ad blocker)
                 if (view != null) {
                     injectMarkedAdIndicators(view)
+                }
+                // Inject Universal In-Page Advertisement, Overlay & Click-Layer Protection Agent
+                if (view != null && _uiState.value.settings.javaScriptEnabled && _uiState.value.popupConfig.enabled &&
+                    tab?.blockingDisabledForSite != true
+                ) {
+                    val host = UrlUtils.extractHost(safeUrl)
+                    val agentJs = InPageProtectionScriptBuilder.buildAgentScript(
+                        token = popupEngine.sessionToken(),
+                        host = host,
+                        config = _uiState.value.popupConfig,
+                        profile = popupEngine.profileForHost(host)
+                    )
+                    vendor.executeScript(view, agentJs)
                 }
                 // Inject matching userscripts (document-end & document-idle)
                 if (view != null && _uiState.value.settings.javaScriptEnabled) {
@@ -1109,6 +1148,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tabToClose = state.tabs.firstOrNull { it.id == tabId } ?: return
         webViews.remove(tabId)?.let { vendor.destroyView(it) }
         userscriptEngine.removeTab(tabId)
+        popupEngine.clearTab(tabId)
         pendingSslHandlers.remove(tabId)?.cancel()
 
         val remaining = state.tabs.filterNot { it.id == tabId }
@@ -2165,46 +2205,65 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val wv = webViews[tab.id] ?: return
         if (tab.isHome) return
         val activate = !_uiState.value.isElementPickerActive
-        _uiState.update { it.copy(isElementPickerActive = activate) }
+        _uiState.update { it.copy(isElementPickerActive = activate, elementInspectionCandidate = null) }
         if (activate) {
-            val pickerJs = """
-                (function(){
-                    if (window.__growzerPickerHandler) return;
-                    window.__growzerPickerHandler = function(e) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        var el = e.target;
-                        if (!el) return;
-                        var sel = el.tagName.toLowerCase();
-                        if (el.id) {
-                            sel = '#' + el.id;
-                        } else if (el.className && typeof el.className === 'string') {
-                            var cls = el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join('.');
-                            if (cls) sel += '.' + cls;
-                        }
-                        el.style.display = 'none';
-                        console.log('GROWZER_PICK_AD:' + sel);
-                        document.removeEventListener('click', window.__growzerPickerHandler, true);
-                        window.__growzerPickerHandler = null;
-                    };
-                    document.addEventListener('click', window.__growzerPickerHandler, true);
-                })();
-            """.trimIndent()
-            vendor.executeScript(wv, pickerJs)
-            showStatus("Tap any ad or element on the page to hide it")
+            vendor.executeScript(wv, InPageProtectionScriptBuilder.buildEnhancedPickerScript(popupEngine.sessionToken()))
+            showStatus("Tap any ad or element on the page to inspect & preview hiding")
         } else {
-            vendor.executeScript(
-                wv,
-                "(function(){ if(window.__growzerPickerHandler){ document.removeEventListener('click', window.__growzerPickerHandler, true); window.__growzerPickerHandler=null; } })();"
-            )
-            showStatus("Element picker cancelled")
+            vendor.executeScript(wv, InPageProtectionScriptBuilder.buildCancelPreviewScript())
+            showStatus("Element inspection cancelled")
         }
     }
 
     private fun onAdElementPicked(selector: String) {
         val tab = _uiState.value.activeTab ?: return
+        val clean = selector.trim()
+        if (clean.isBlank() || clean == "*" || clean == "html" || clean == "body") {
+            showStatus("Refusing unrestricted global selector")
+            _uiState.update { it.copy(isElementPickerActive = false) }
+            return
+        }
         val host = tab.domain
-        _uiState.update { it.copy(isElementPickerActive = false) }
+        _uiState.update {
+            it.copy(
+                isElementPickerActive = false,
+                elementInspectionCandidate = ElementInspectionCandidate(
+                    host = host,
+                    selector = clean,
+                    tagName = clean.substringBefore('#').substringBefore('.').ifBlank { "element" },
+                    origin = host,
+                    attributesSummary = "selector=$clean"
+                )
+            )
+        }
+    }
+
+    fun startElementInspectionFromSheet() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isHome) {
+            showStatus("Open a webpage first to inspect elements")
+            return
+        }
+        dismissAllSheets()
+        val wv = webViews[tab.id] ?: return
+        _uiState.update { it.copy(isElementPickerActive = true, elementInspectionCandidate = null) }
+        vendor.executeScript(wv, InPageProtectionScriptBuilder.buildEnhancedPickerScript(popupEngine.sessionToken()))
+        showStatus("Tap an element to preview hiding & create a site rule")
+    }
+
+    fun confirmElementInspectionRule() {
+        val candidate = _uiState.value.elementInspectionCandidate ?: return
+        val host = candidate.host.trim().lowercase().removePrefix("www.")
+        val selector = candidate.selector.trim()
+        if (host.isBlank() || selector.isBlank() || selector == "*" || selector == "html" || selector == "body") {
+            cancelElementInspection()
+            showStatus("Only domain-scoped selectors can be saved")
+            return
+        }
+        _uiState.value.activeTab?.id?.let { activeId ->
+            webViews[activeId]?.let { vendor.executeScript(it, InPageProtectionScriptBuilder.buildConfirmPreviewHideScript()) }
+        }
+        _uiState.update { it.copy(elementInspectionCandidate = null) }
         viewModelScope.launch(Dispatchers.IO) {
             repository.addAdBlockRule(
                 AdBlockRuleEntity(
@@ -2215,7 +2274,35 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
         }
-        showStatus("Hidden & saved rule: $selector")
+        popupEngine.recordActionCompleted(
+            category = ProtectionCategory.IN_PAGE_AD,
+            originHost = host,
+            destinationHost = candidate.origin.ifBlank { host },
+            destinationUrl = "https://$host/",
+            reason = "Manual element inspection rule ($selector)",
+            classification = AdClassification.CONFIRMED_AD,
+            result = "Hidden & Saved"
+        )
+        showStatus("Hidden on $host: $selector")
+    }
+
+    fun cancelElementInspection() {
+        _uiState.value.activeTab?.id?.let { activeId ->
+            webViews[activeId]?.let { vendor.executeScript(it, InPageProtectionScriptBuilder.buildCancelPreviewScript()) }
+        }
+        _uiState.update { it.copy(elementInspectionCandidate = null, isElementPickerActive = false) }
+    }
+
+    fun restoreHiddenElementsOnCurrentPage() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = webViews[tab.id] ?: return
+        wv.evaluateJavascript(InPageProtectionScriptBuilder.buildRestoreScript()) { raw ->
+            val restored = raw?.trim()?.toIntOrNull() ?: 0
+            showStatus(
+                if (restored > 0) "Restored $restored hidden element${if (restored == 1) "" else "s"} on this page"
+                else "No hidden elements to restore on this page"
+            )
+        }
     }
 
     fun addCustomBlockRule(pattern: String, hostScope: String, ruleType: String) {
@@ -2791,13 +2878,96 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun allowPopupOnce(prompt: PopupPromptState) {
         popupEngine.grantAllowOnce(prompt.originHost, prompt.destinationHost)
         _uiState.update { it.copy(popupPrompt = null) }
-        createNewTab(url = prompt.destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+        val isRedirect = prompt.eventType == PopupEventType.AUTO_REDIRECT ||
+            prompt.eventType == PopupEventType.REDIRECT_CHAIN ||
+            prompt.eventType == PopupEventType.META_REFRESH
+        if (isRedirect) {
+            _uiState.value.activeTab?.id?.let { activeId ->
+                webViews[activeId]?.loadUrl(prompt.destinationUrl)
+            }
+        } else {
+            createNewTab(url = prompt.destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+        }
     }
 
     fun alwaysAllowPopupDomain(prompt: PopupPromptState) {
         addPopupAllowlist(prompt.destinationHost)
         _uiState.update { it.copy(popupPrompt = null) }
-        createNewTab(url = prompt.destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+        val isRedirect = prompt.eventType == PopupEventType.AUTO_REDIRECT ||
+            prompt.eventType == PopupEventType.REDIRECT_CHAIN ||
+            prompt.eventType == PopupEventType.META_REFRESH
+        if (isRedirect) {
+            _uiState.value.activeTab?.id?.let { activeId ->
+                webViews[activeId]?.loadUrl(prompt.destinationUrl)
+            }
+        } else {
+            createNewTab(url = prompt.destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+        }
+    }
+
+    fun goBackFromRedirectPrompt() {
+        _uiState.update { it.copy(popupPrompt = null) }
+        goBack()
+    }
+
+    fun allowInPageCandidateAndLearn(prompt: PopupPromptState) {
+        val sig = prompt.signature
+        if (!sig.isNullOrBlank() && _uiState.value.popupConfig.localLearningEnabled) {
+            updatePopupConfig { cfg ->
+                cfg.copy(
+                    learnedAllowedSignatures = (cfg.learnedAllowedSignatures + sig).take(200).toSet(),
+                    learnedBlockedSignatures = cfg.learnedBlockedSignatures - sig
+                )
+            }
+        }
+        _uiState.update { it.copy(popupPrompt = null) }
+        showStatus("Allowed on ${prompt.originHost}")
+    }
+
+    fun blockInPageCandidateAndLearn(prompt: PopupPromptState) {
+        val sig = prompt.signature
+        val host = prompt.originHost.trim().lowercase().removePrefix("www.")
+        val selector = prompt.selector?.trim().orEmpty()
+        if (!sig.isNullOrBlank() && _uiState.value.popupConfig.localLearningEnabled) {
+            updatePopupConfig { cfg ->
+                cfg.copy(
+                    learnedBlockedSignatures = (cfg.learnedBlockedSignatures + sig).take(200).toSet(),
+                    learnedAllowedSignatures = cfg.learnedAllowedSignatures - sig
+                )
+            }
+        }
+        if (selector.isNotBlank() && host.isNotBlank() && selector != "*" && selector != "html" && selector != "body") {
+            _uiState.value.activeTab?.id?.let { activeId ->
+                webViews[activeId]?.let { wv ->
+                    val quoted = JSONObject.quote(selector)
+                    vendor.executeScript(
+                        wv,
+                        "(function(){try{document.querySelectorAll($quoted).forEach(function(e){e.style.setProperty('display','none','important');});}catch(err){}})();"
+                    )
+                }
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                repository.addAdBlockRule(
+                    AdBlockRuleEntity(
+                        pattern = selector,
+                        hostScope = host,
+                        ruleType = AdBlockRuleEntity.TYPE_CSS_SELECTOR,
+                        enabled = true
+                    )
+                )
+            }
+            popupEngine.recordActionCompleted(
+                category = ProtectionCategory.IN_PAGE_AD,
+                originHost = host,
+                destinationHost = prompt.destinationHost,
+                destinationUrl = prompt.destinationUrl,
+                reason = "Hidden & remembered locally ($selector)",
+                classification = AdClassification.CONFIRMED_AD,
+                result = "Removed"
+            )
+        }
+        _uiState.update { it.copy(popupPrompt = null) }
+        showStatus("Hidden & remembered for $host")
     }
 
     fun dismissPopupPrompt() {
@@ -2806,6 +2976,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun updatePopupConfig(transform: (PopupConfig) -> PopupConfig) {
         viewModelScope.launch { settingsStore.updatePopupConfig(transform) }
+    }
+
+    fun updateDomainProtectionProfile(rawHost: String, profile: DomainProtectionProfile) {
+        val clean = UrlUtils.extractHost(rawHost).ifBlank { rawHost }.trim().lowercase().removePrefix("www.")
+        if (clean.isBlank()) return
+        updatePopupConfig { cfg ->
+            cfg.copy(domainProfiles = cfg.domainProfiles + (clean to profile))
+        }
+    }
+
+    fun resetDomainProtectionProfile(rawHost: String) {
+        val clean = UrlUtils.extractHost(rawHost).ifBlank { rawHost }.trim().lowercase().removePrefix("www.")
+        if (clean.isBlank()) return
+        updatePopupConfig { cfg ->
+            cfg.copy(domainProfiles = cfg.domainProfiles - clean)
+        }
+        showStatus("Site profile reset for $clean")
     }
 
     fun addPopupAllowlist(rawDomain: String) {
@@ -2841,7 +3028,154 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun resetPopupRules() {
         viewModelScope.launch { settingsStore.updatePopupConfig { PopupConfig() } }
         popupEngine.clearHistory()
-        showStatus("Popup protection rules reset")
+        showStatus("Protection rules & learned data reset")
+    }
+
+    private inner class GrowzerAdGuardBridge(
+        private val tabId: String,
+        private val webView: WebView
+    ) {
+        @JavascriptInterface
+        fun reportAction(
+            token: String,
+            categoryId: String,
+            classificationName: String,
+            originHost: String,
+            reason: String,
+            result: String
+        ) {
+            if (!popupEngine.isValidToken(token)) return
+            val category = ProtectionCategory.entries.firstOrNull { it.id == categoryId }
+                ?: ProtectionCategory.IN_PAGE_AD
+            val classification = runCatching { AdClassification.valueOf(classificationName) }
+                .getOrDefault(AdClassification.HIGH_CONFIDENCE_AD)
+            val safeHost = originHost.take(120).ifBlank { "unknown" }
+            val safeReason = reason.take(220).ifBlank { "Multi-signal ad protection" }
+            val safeResult = result.take(40).ifBlank { "Removed" }
+            popupEngine.recordActionCompleted(
+                category = category,
+                originHost = safeHost,
+                destinationHost = safeHost,
+                destinationUrl = "https://$safeHost/",
+                reason = safeReason,
+                classification = classification,
+                result = safeResult
+            )
+        }
+
+        @JavascriptInterface
+        fun promptUncertain(
+            token: String,
+            categoryId: String,
+            selector: String,
+            originHost: String,
+            reason: String,
+            signature: String
+        ) {
+            if (!popupEngine.isValidToken(token)) return
+            val cfg = _uiState.value.popupConfig
+            if (!cfg.notificationsEnabled) return
+            val safeHost = originHost.take(120).ifBlank { "unknown" }
+            val safeSelector = selector.take(120)
+            val safeSig = signature.take(200)
+            val eventType = when (categoryId) {
+                "overlay" -> PopupEventType.OVERLAY
+                "banner" -> PopupEventType.BANNER
+                "click_layer" -> PopupEventType.CLICK_LAYER
+                "video_ad" -> PopupEventType.VIDEO_AD
+                else -> PopupEventType.IN_PAGE_AD
+            }
+            mainHandler.post {
+                _uiState.update { state ->
+                    if (state.activeTabId != tabId || state.popupPrompt != null) state
+                    else state.copy(
+                        popupPrompt = PopupPromptState(
+                            id = java.util.UUID.randomUUID().toString(),
+                            originHost = safeHost,
+                            destinationUrl = "https://$safeHost/",
+                            destinationHost = safeHost,
+                            reason = reason.take(220),
+                            eventType = eventType,
+                            actionTaken = PopupDecisionAction.ASK_USER,
+                            isInPageCandidate = true,
+                            selector = safeSelector,
+                            signature = safeSig
+                        )
+                    )
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun reportMetaRefresh(token: String, originUrl: String, targetUrl: String) {
+            if (!popupEngine.isValidToken(token)) return
+            if (!targetUrl.startsWith("http://", true) && !targetUrl.startsWith("https://", true)) return
+            val decision = popupEngine.evaluateRedirect(
+                tabId = tabId,
+                originUrl = originUrl,
+                destinationUrl = targetUrl,
+                isRedirect = true,
+                hasGesture = false,
+                isMetaRefresh = true
+            )
+            if (decision.action == PopupDecisionAction.BLOCK || decision.action == PopupDecisionAction.ASK_USER) {
+                mainHandler.post {
+                    webView.stopLoading()
+                    val cfg = _uiState.value.popupConfig
+                    if (cfg.notificationsEnabled && cfg.redirectNotifications) {
+                        _uiState.update {
+                            it.copy(
+                                popupPrompt = PopupPromptState(
+                                    id = java.util.UUID.randomUUID().toString(),
+                                    originHost = UrlUtils.extractHost(originUrl).ifBlank { originUrl.take(80) },
+                                    destinationUrl = targetUrl.take(500),
+                                    destinationHost = UrlUtils.extractHost(targetUrl).ifBlank { targetUrl.take(80) },
+                                    reason = decision.reason,
+                                    eventType = PopupEventType.META_REFRESH,
+                                    actionTaken = decision.action,
+                                    canGoBack = webView.canGoBack()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onElementInspected(
+            token: String,
+            host: String,
+            selector: String,
+            tagName: String,
+            origin: String,
+            attrs: String
+        ) {
+            if (!popupEngine.isValidToken(token)) return
+            val safeSelector = selector.trim().take(160)
+            if (safeSelector.isBlank() || safeSelector == "*" || safeSelector == "html" || safeSelector == "body") {
+                mainHandler.post {
+                    _uiState.update { it.copy(isElementPickerActive = false) }
+                    showStatus("Cannot create unrestricted global selector")
+                }
+                return
+            }
+            mainHandler.post {
+                _uiState.update {
+                    it.copy(
+                        isElementPickerActive = false,
+                        elementInspectionCandidate = ElementInspectionCandidate(
+                            host = host.trim().lowercase().removePrefix("www.").take(120),
+                            selector = safeSelector,
+                            tagName = tagName.trim().take(32),
+                            origin = origin.trim().take(120),
+                            attributesSummary = attrs.trim().take(240),
+                            previewHidden = true
+                        )
+                    )
+                }
+            }
+        }
     }
 
     // ---------------- Customizable Browser Layout ----------------

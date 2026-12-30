@@ -5,7 +5,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -170,6 +173,7 @@ fun GrowzerBrowserScreen(
     BackHandler(enabled = true) {
         when {
             state.pendingUserscriptInstall != null -> viewModel.cancelUserscriptInstall()
+            state.elementInspectionCandidate != null -> viewModel.cancelElementInspection()
             state.elementInfoDialog != null -> viewModel.dismissElementInfo()
             state.contextMenuTarget != null -> viewModel.dismissContextMenu()
             state.activeSheet != ActiveSheet.NONE -> viewModel.closeSheet()
@@ -651,12 +655,20 @@ fun GrowzerBrowserScreen(
             ActiveSheet.POPUP_PROTECTION -> PopupProtectionSheet(
                 config = state.popupConfig,
                 events = state.popupEvents,
+                stats = state.protectionStats,
+                adBlockConfig = state.adBlockConfig,
                 activeHost = activeTab?.domain.orEmpty(),
                 onUpdateConfig = { viewModel.updatePopupConfig(it) },
+                onUpdateAdBlockConfig = { viewModel.updateAdBlockConfig(it) },
                 onAddAllowlist = { viewModel.addPopupAllowlist(it) },
                 onRemoveAllowlist = { viewModel.removePopupAllowlist(it) },
                 onAddBlocklist = { viewModel.addPopupBlocklist(it) },
                 onRemoveBlocklist = { viewModel.removePopupBlocklist(it) },
+                onUpdateDomainProfile = { host, profile -> viewModel.updateDomainProtectionProfile(host, profile) },
+                onResetDomainProfile = { viewModel.resetDomainProtectionProfile(it) },
+                onStartElementInspection = { viewModel.startElementInspectionFromSheet() },
+                onRestoreRemovedElements = { viewModel.restoreHiddenElementsOnCurrentPage() },
+                onOpenSheet = { viewModel.openSheet(it) },
                 onClearHistory = { viewModel.clearPopupHistory() },
                 onResetRules = { viewModel.resetPopupRules() },
                 onClose = { viewModel.closeSheet() }
@@ -748,7 +760,51 @@ fun GrowzerBrowserScreen(
             )
         }
 
-        // Non-blocking Popup Protection notification banner respecting Top/Bottom bar placement
+        // Element Inspection Preview & Domain-Scoped Rule Confirmation Dialog
+        state.elementInspectionCandidate?.let { candidate ->
+            AlertDialog(
+                onDismissRequest = { viewModel.cancelElementInspection() },
+                icon = { Icon(Icons.Outlined.TouchApp, contentDescription = null, tint = colors.accent) },
+                title = { Text("Inspect Element") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Previewing hide rule for ${candidate.host.ifBlank { "this page" }} only (never global).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+                        Text("CSS Selector: ${candidate.selector}", style = MaterialTheme.typography.bodySmall)
+                        Text("Tag: <${candidate.tagName}>", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        Text("Origin: ${candidate.origin.ifBlank { candidate.host }}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        if (candidate.attributesSummary.isNotBlank()) {
+                            Text(
+                                "Attributes: ${candidate.attributesSummary}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { viewModel.confirmElementInspectionRule() },
+                        modifier = Modifier.testTag("element_inspect_confirm_button")
+                    ) {
+                        Text("Block on Domain", color = colors.warning)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { viewModel.cancelElementInspection() },
+                        modifier = Modifier.testTag("element_inspect_cancel_button")
+                    ) {
+                        Text("Cancel", color = colors.textSecondary)
+                    }
+                }
+            )
+        }
+
+        // Non-blocking Popup / Redirect / In-page Protection notification banner respecting Top/Bottom bar placement
         state.popupPrompt?.let { prompt ->
             Surface(
                 color = colors.surface,
@@ -766,24 +822,51 @@ fun GrowzerBrowserScreen(
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "${prompt.eventType.label} intercepted on ${prompt.originHost}",
+                        text = if (prompt.isInPageCandidate) {
+                            "Uncertain ${prompt.eventType.label} on ${prompt.originHost}"
+                        } else {
+                            "${prompt.eventType.label} intercepted on ${prompt.originHost}"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.warning
                     )
                     Text(
-                        text = "Destination: ${prompt.destinationHost} • ${prompt.reason}",
+                        text = if (prompt.isInPageCandidate) {
+                            "${prompt.selector.orEmpty()} • ${prompt.reason}"
+                        } else {
+                            "Destination: ${prompt.destinationHost} • ${prompt.reason}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
-                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { viewModel.dismissPopupPrompt() }) {
-                            Text("Keep Blocked", color = colors.textSecondary)
-                        }
-                        TextButton(onClick = { viewModel.allowPopupOnce(prompt) }) {
-                            Text("Allow Once", color = colors.accent)
-                        }
-                        TextButton(onClick = { viewModel.alwaysAllowPopupDomain(prompt) }) {
-                            Text("Always Allow", color = colors.accent)
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        if (prompt.isInPageCandidate) {
+                            TextButton(onClick = { viewModel.allowInPageCandidateAndLearn(prompt) }) {
+                                Text("Allow", color = colors.accent)
+                            }
+                            TextButton(onClick = { viewModel.blockInPageCandidateAndLearn(prompt) }) {
+                                Text("Hide & Remember", color = colors.warning)
+                            }
+                        } else {
+                            if (prompt.canGoBack) {
+                                TextButton(onClick = { viewModel.goBackFromRedirectPrompt() }) {
+                                    Text("Go Back", color = colors.warning)
+                                }
+                            }
+                            TextButton(onClick = { viewModel.dismissPopupPrompt() }) {
+                                Text("Keep Blocked", color = colors.textSecondary)
+                            }
+                            TextButton(onClick = { viewModel.allowPopupOnce(prompt) }) {
+                                Text("Allow Once", color = colors.accent)
+                            }
+                            TextButton(onClick = { viewModel.alwaysAllowPopupDomain(prompt) }) {
+                                Text("Always Allow", color = colors.accent)
+                            }
                         }
                     }
                 }

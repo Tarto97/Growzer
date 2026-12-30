@@ -17,9 +17,11 @@ import com.example.privacy.dns.DnsConfig
 import com.example.privacy.dns.DnsDiagnosticsSnapshot
 import com.example.privacy.dns.DnsStatusSnapshot
 import com.example.privacy.dns.DnsTestResult
+import com.example.privacy.popup.ElementInspectionCandidate
 import com.example.privacy.popup.PopupConfig
 import com.example.privacy.popup.PopupEventRecord
 import com.example.privacy.popup.PopupPromptState
+import com.example.privacy.popup.ProtectionStats
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
 import com.example.userscripts.PendingUserscriptInstall
@@ -271,6 +273,8 @@ data class BrowserUiState(
     val popupConfig: PopupConfig = PopupConfig(),
     val popupPrompt: PopupPromptState? = null,
     val popupEvents: List<PopupEventRecord> = emptyList(),
+    val protectionStats: ProtectionStats = ProtectionStats(),
+    val elementInspectionCandidate: ElementInspectionCandidate? = null,
     val layoutConfig: BrowserLayoutConfig = BrowserLayoutConfig(),
     val userscripts: List<UserscriptRecord> = emptyList(),
     val userscriptSettings: UserscriptSettings = UserscriptSettings(),
