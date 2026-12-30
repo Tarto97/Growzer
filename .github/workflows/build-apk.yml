@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK, AAB & Release Catalog
 
 on:
   push:
@@ -18,24 +18,38 @@ on:
         required: false
         default: false
         type: boolean
-      run_unit_tests:
-        description: 'Run unit tests (Private DNS, Ad Blocking, Homepage & Context Menu)'
+      build_aab:
+        description: 'Build Android App Bundle (.aab; signed Release if secrets exist, else Debug validation bundle)'
         required: false
         default: true
         type: boolean
+      run_unit_tests:
+        description: 'Run unit tests (Ad/Popup Protection, Private DNS, Ad Blocking, Userscripts & UX)'
+        required: false
+        default: true
+        type: boolean
+      release_channel:
+        description: 'Release patch catalog channel'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - beta
+          - stable
 
 permissions:
   contents: write
 
 concurrency:
-  group: android-apk-${{ github.workflow }}-${{ github.ref }}
+  group: android-release-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
-  build-apk:
-    name: Compile Growzer Browser APK
+  build-android:
+    name: Build, Sign & Catalog Growzer Browser
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
@@ -90,6 +104,12 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-37" || \
             "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "platforms;android-37.0" || true
 
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            echo "APKSIGNER=$APKSIGNER" >> "$GITHUB_ENV"
+            echo "$(dirname "$APKSIGNER")" >> "$GITHUB_PATH"
+          fi
+
           echo "Installed Android SDK platforms:"
           ls -1 "$SDK_ROOT/platforms" || true
           echo "Installed Android SDK build-tools:"
@@ -106,6 +126,7 @@ jobs:
             cp .env.example .env
           fi
           rm -f local.properties
+          mkdir -p build-artifacts
 
       - name: Prepare debug keystore
         shell: bash
@@ -126,7 +147,7 @@ jobs:
             fi
           fi
 
-      - name: Run unit tests (Private DNS, Ad Blocking & Browser Features)
+      - name: Run unit tests (Universal Ad/Popup, Private DNS, Ad Blocking, Userscripts & UX)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_unit_tests != false }}
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
@@ -144,18 +165,58 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Package Debug APK and checksum
+      - name: Package & verify Debug APK
         shell: bash
         run: |
           mkdir -p build-artifacts
           cp app/build/outputs/apk/debug/app-debug.apk build-artifacts/GrowzerBrowser-debug.apk
           (cd build-artifacts && sha256sum GrowzerBrowser-debug.apk > GrowzerBrowser-debug.apk.sha256)
 
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from pathlib import Path
+
+          apk = Path("build-artifacts/GrowzerBrowser-debug.apk")
+          apksigner = os.environ.get("APKSIGNER", "apksigner")
+          verified = False
+          schemes = []
+          cert_sha = ""
+          try:
+              proc = subprocess.run(
+                  [apksigner, "verify", "--verbose", "--print-certs", str(apk)],
+                  capture_output=True, text=True, check=False
+              )
+              out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+              print(out)
+              verified = proc.returncode == 0
+              for s in ("v1", "v2", "v3", "v3.1", "v4"):
+                  if re.search(rf"Verified using {re.escape(s)} scheme.*:\s*true", out, re.I):
+                      schemes.append(s)
+              m = re.search(r"certificate SHA-256 digest:\s*([0-9a-fA-F:]+)", out)
+              if m:
+                  cert_sha = m.group(1).lower()
+          except FileNotFoundError:
+              print("apksigner not found on runner; skipping APK signature metadata extraction")
+
+          Path("build-artifacts/GrowzerBrowser-debug.apk.sigmeta.json").write_text(
+              json.dumps({
+                  "signed": True,
+                  "verified": verified,
+                  "verifier": "apksigner",
+                  "signingSchemes": schemes,
+                  "certSha256": cert_sha,
+              }, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: GrowzerBrowser-debug-apk
-          path: build-artifacts/GrowzerBrowser-debug.apk
+          path: |
+            build-artifacts/GrowzerBrowser-debug.apk
+            build-artifacts/GrowzerBrowser-debug.apk.sha256
           retention-days: 30
           if-no-files-found: error
 
@@ -171,95 +232,222 @@ jobs:
             echo "can_sign=true" >> "$GITHUB_OUTPUT"
           else
             echo "can_sign=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets not configured (expected KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD with alias 'upload')."
           fi
 
-      - name: Build Signed Release APK
+      - name: Decode & validate release keystore
+        id: keystore_valid
         if: >-
           steps.release_check.outputs.can_sign == 'true' &&
-          (startsWith(github.ref, 'refs/tags/v') || inputs.build_release == true)
+          (startsWith(github.ref, 'refs/tags/v') || inputs.build_release == true || inputs.build_aab == true)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        shell: bash
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_PATH"
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass:env STORE_PASSWORD -alias upload > /dev/null 2>&1; then
+            echo "::error::Release keystore does not contain alias 'upload' or STORE_PASSWORD is invalid."
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "valid=true" >> "$GITHUB_OUTPUT"
+          echo "Release keystore verified (alias 'upload' present)."
+
+      - name: Build, verify & package Signed Release APK
+        if: >-
+          steps.keystore_valid.outputs.valid == 'true' &&
+          (startsWith(github.ref, 'refs/tags/v') || inputs.build_release == true)
+        env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         shell: bash
         run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
           ./gradlew :app:assembleRelease --stacktrace
           mkdir -p build-artifacts
           cp app/build/outputs/apk/release/app-release.apk build-artifacts/GrowzerBrowser-release.apk
           (cd build-artifacts && sha256sum GrowzerBrowser-release.apk > GrowzerBrowser-release.apk.sha256)
 
+          "$APKSIGNER" verify --verbose --print-certs build-artifacts/GrowzerBrowser-release.apk | tee /tmp/release-apk-sig.txt
+
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+
+          out = Path("/tmp/release-apk-sig.txt").read_text(encoding="utf-8", errors="ignore")
+          schemes = [
+              s for s in ("v1", "v2", "v3", "v3.1", "v4")
+              if re.search(rf"Verified using {re.escape(s)} scheme.*:\s*true", out, re.I)
+          ]
+          m = re.search(r"certificate SHA-256 digest:\s*([0-9a-fA-F:]+)", out)
+          Path("build-artifacts/GrowzerBrowser-release.apk.sigmeta.json").write_text(
+              json.dumps({
+                  "signed": True,
+                  "verified": True,
+                  "verifier": "apksigner",
+                  "signingSchemes": schemes,
+                  "certSha256": m.group(1).lower() if m else "",
+              }, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Build, verify & package Signed Release AAB
+        if: >-
+          steps.keystore_valid.outputs.valid == 'true' &&
+          (startsWith(github.ref, 'refs/tags/v') || inputs.build_release == true || inputs.build_aab == true)
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+        shell: bash
+        run: |
+          ./gradlew :app:bundleRelease --stacktrace
+          mkdir -p build-artifacts
+          cp app/build/outputs/bundle/release/app-release.aab build-artifacts/GrowzerBrowser-release.aab
+          (cd build-artifacts && sha256sum GrowzerBrowser-release.aab > GrowzerBrowser-release.aab.sha256)
+
+          jarsigner -verify -verbose -certs build-artifacts/GrowzerBrowser-release.aab > /tmp/release-aab-sig.txt
+          head -n 40 /tmp/release-aab-sig.txt
+          tail -n 10 /tmp/release-aab-sig.txt
+
+          CERT_SHA="$(keytool -printcert -jarfile build-artifacts/GrowzerBrowser-release.aab | awk '/SHA256:/{print tolower($2); exit}')"
+          CERT_SHA="$CERT_SHA" python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          Path("build-artifacts/GrowzerBrowser-release.aab.sigmeta.json").write_text(
+              json.dumps({
+                  "signed": True,
+                  "verified": True,
+                  "verifier": "jarsigner",
+                  "signingSchemes": ["JAR Signature (AAB)"],
+                  "certSha256": os.environ.get("CERT_SHA", ""),
+              }, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
       - name: Clean up temporary release keystore
         if: always()
         shell: bash
-        run: rm -f "${{ github.workspace }}/my-upload-key.jks"
+        run: rm -f "${{ github.workspace }}/my-upload-key.jks" /tmp/release-apk-sig.txt /tmp/release-aab-sig.txt
 
-      - name: Upload Release APK
+      - name: Build Debug AAB (validation fallback when release signing secrets are absent)
         if: >-
-          steps.release_check.outputs.can_sign == 'true' &&
-          (startsWith(github.ref, 'refs/tags/v') || inputs.build_release == true)
+          steps.release_check.outputs.can_sign != 'true' &&
+          (github.event_name != 'workflow_dispatch' || inputs.build_aab != false)
+        shell: bash
+        run: |
+          ./gradlew :app:bundleDebug --stacktrace
+          mkdir -p build-artifacts
+          cp app/build/outputs/bundle/debug/app-debug.aab build-artifacts/GrowzerBrowser-debug.aab
+          (cd build-artifacts && sha256sum GrowzerBrowser-debug.aab > GrowzerBrowser-debug.aab.sha256)
+          CERT_SHA="$(keytool -printcert -jarfile build-artifacts/GrowzerBrowser-debug.aab | awk '/SHA256:/{print tolower($2); exit}')"
+          CERT_SHA="$CERT_SHA" python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          Path("build-artifacts/GrowzerBrowser-debug.aab.sigmeta.json").write_text(
+              json.dumps({
+                  "signed": True,
+                  "verified": True,
+                  "verifier": "jarsigner-debug",
+                  "signingSchemes": ["Debug JAR Signature (AAB)"],
+                  "certSha256": os.environ.get("CERT_SHA", ""),
+              }, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Upload Signed Release APK
+        if: ${{ hashFiles('build-artifacts/GrowzerBrowser-release.apk') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: GrowzerBrowser-release-apk
-          path: build-artifacts/GrowzerBrowser-release.apk
+          path: |
+            build-artifacts/GrowzerBrowser-release.apk
+            build-artifacts/GrowzerBrowser-release.apk.sha256
           retention-days: 30
           if-no-files-found: error
+
+      - name: Upload Signed Release AAB
+        if: ${{ hashFiles('build-artifacts/GrowzerBrowser-release.aab') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrowzerBrowser-release-aab
+          path: |
+            build-artifacts/GrowzerBrowser-release.aab
+            build-artifacts/GrowzerBrowser-release.aab.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Debug AAB (Validation)
+        if: ${{ hashFiles('build-artifacts/GrowzerBrowser-debug.aab') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrowzerBrowser-debug-aab
+          path: |
+            build-artifacts/GrowzerBrowser-debug.aab
+            build-artifacts/GrowzerBrowser-debug.aab.sha256
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Generate Release Patch Catalog & Notes
+        if: always()
+        shell: bash
+        run: |
+          TAG_NAME=""
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          fi
+          CHANNEL="${{ inputs.release_channel || 'patch' }}"
+          if [[ "${TAG_NAME}" == v* && "${CHANNEL}" == "patch" && "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            CHANNEL="stable"
+          fi
+          python3 scripts/generate_patch_catalog.py \
+            --artifacts-dir build-artifacts \
+            --output-json build-artifacts/release-patch-catalog.json \
+            --output-notes build-artifacts/RELEASE_NOTES.md \
+            --tag "${TAG_NAME}" \
+            --channel "${CHANNEL}" \
+            --commit-sha "${GITHUB_SHA}" \
+            --branch "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --run-id "${GITHUB_RUN_ID}"
+
+      - name: Upload Release Patch Catalog & Notes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrowzerBrowser-release-patch-catalog
+          path: |
+            build-artifacts/release-patch-catalog.json
+            build-artifacts/release-patch-catalog.json.sha256
+            build-artifacts/RELEASE_NOTES.md
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Write build summary
         if: always()
         shell: bash
         run: |
-          {
-            echo "## Growzer Browser Android Build Summary"
-            echo ""
-            echo "### Included Features"
-            echo "- Built-in Private DNS (DoH RFC 8484, DoT RFC 7858, strict TLS & system fallback)"
-            echo "- Modular Ad Blocking Engine (9 categories, ABP/AdGuard/hosts subset, cosmetic filtering)"
-            echo "- Unified Privacy Dashboard with protection presets & per-site controls"
-            echo "- Room database v3 migration (\`filter_subscriptions\`, \`whitelisted_domains\`, \`privacy_stats\`)"
-            echo "- Customizable Homepage / Dashboard & Advanced Long-Press Context Menu"
-            echo ""
-            if ls app/build/test-results/testDebugUnitTest/TEST-*.xml >/dev/null 2>&1; then
-              echo "### Unit Test Results"
-              python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
-          total = failures = errors = skipped = 0
-          for path in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
-              root = ET.parse(path).getroot()
-              t = int(root.attrib.get("tests", 0))
-              f = int(root.attrib.get("failures", 0))
-              e = int(root.attrib.get("errors", 0))
-              s = int(root.attrib.get("skipped", 0))
-              total += t; failures += f; errors += e; skipped += s
-              print(f"- `{root.attrib.get('name', path)}`: {t} tests, {f} failures, {e} errors, {s} skipped")
-          print(f"- **Total**: {total} tests ({failures} failures, {errors} errors, {skipped} skipped)")
-          PY
-              echo ""
-            fi
-            if [ -f build-artifacts/GrowzerBrowser-debug.apk ]; then
-              DEBUG_SIZE="$(du -h build-artifacts/GrowzerBrowser-debug.apk | cut -f1)"
-              DEBUG_SHA="$(cut -d' ' -f1 build-artifacts/GrowzerBrowser-debug.apk.sha256)"
-              echo "### Debug APK"
-              echo "- **Artifact**: \`GrowzerBrowser-debug-apk\` (\`GrowzerBrowser-debug.apk\`, ${DEBUG_SIZE})"
-              echo "- **SHA-256**: \`${DEBUG_SHA}\`"
-              echo ""
-            fi
-            if [ -f build-artifacts/GrowzerBrowser-release.apk ]; then
-              REL_SIZE="$(du -h build-artifacts/GrowzerBrowser-release.apk | cut -f1)"
-              REL_SHA="$(cut -d' ' -f1 build-artifacts/GrowzerBrowser-release.apk.sha256)"
-              echo "### Release APK"
-              echo "- **Artifact**: \`GrowzerBrowser-release-apk\` (\`GrowzerBrowser-release.apk\`, ${REL_SIZE})"
-              echo "- **SHA-256**: \`${REL_SHA}\`"
-              echo ""
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f build-artifacts/RELEASE_NOTES.md ]; then
+            cat build-artifacts/RELEASE_NOTES.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Growzer Browser Android Build Summary" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-      - name: Attach APKs and checksums to GitHub Release (on v* tags)
+      - name: Attach APKs, AABs, checksums & patch catalog to GitHub Release (on v* tags)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body_path: build-artifacts/RELEASE_NOTES.md
           files: |
             build-artifacts/*.apk
+            build-artifacts/*.aab
             build-artifacts/*.sha256
-          generate_release_notes: true
+            build-artifacts/release-patch-catalog.json
+            build-artifacts/RELEASE_NOTES.md

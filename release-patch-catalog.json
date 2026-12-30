@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "generatedAtUtc": "2026-12-30T14:43:52Z",
+  "app": {
+    "name": "Growzer",
+    "description": "Lightweight native-powered mobile browser with floating 3-page action menu, tabs, ad blocking, and SQLite storage. Grow Together.",
+    "namespace": "com.example",
+    "applicationId": "com.aistudio.growzerbrowser.kvrxqt",
+    "versionName": "1.0",
+    "versionCode": 1,
+    "minSdk": 24,
+    "targetSdk": 37,
+    "compileSdk": 37,
+    "isMinifyEnabled": false
+  },
+  "release": {
+    "tag": "v1.0",
+    "channel": "patch",
+    "repository": "Tarto97/Growzer",
+    "commitSha": "",
+    "branch": "",
+    "buildRunId": ""
+  },
+  "signing": {
+    "expectedAlias": "upload",
+    "requiredSecrets": [
+      "KEYSTORE_BASE64",
+      "STORE_PASSWORD",
+      "KEY_PASSWORD"
+    ],
+    "apkVerifier": "apksigner",
+    "aabVerifier": "jarsigner",
+    "playAppSigningNote": "Upload GrowzerBrowser-release.aab to Google Play Console; keep upload keystore offline and in GitHub Secrets only."
+  },
+  "artifacts": {
+    "debug_apk": {
+      "type": "Debug APK",
+      "filename": "GrowzerBrowser-debug.apk",
+      "present": false
+    },
+    "release_apk": {
+      "type": "Signed Release APK",
+      "filename": "GrowzerBrowser-release.apk",
+      "present": false
+    },
+    "release_aab": {
+      "type": "Signed Release AAB",
+      "filename": "GrowzerBrowser-release.aab",
+      "present": false
+    },
+    "debug_aab": {
+      "type": "Debug AAB (Validation)",
+      "filename": "GrowzerBrowser-debug.aab",
+      "present": false
+    }
+  },
+  "testSummary": null,
+  "patches": [
+    {
+      "id": "patch-ad-popup-engine",
+      "category": "security-privacy",
+      "title": "Universal Advertisement, Popup & Intrusive Content Protection Engine",
+      "summary": "Unified Automatic, Manual, and Smart modes coordinating popup/pop-under blocking, forced redirect & chain/loop protection (preserving login/payment/same-site flows), multi-signal in-page ad/overlay/click-layer/video-ad protection, verified close-button dismissal, Restore Hidden Elements, preview-based domain-scoped element inspection, per-site protection profiles, local on-device Smart learning, and completed-action stats.",
+      "severity": "major"
+    },
+    {
+      "id": "patch-private-dns-controld",
+      "category": "network-privacy",
+      "title": "Browser-Level Private DNS & Control D Integration",
+      "summary": "App-scoped DNS-over-HTTPS (RFC 8484), DNS-over-TLS (RFC 7858), strict TLS validation, optional fallback policy, Control D profile support, local loopback proxy bridge, DNS diagnostics, cache controls, and custom provider configuration without changing system-wide Android Private DNS.",
+      "severity": "major"
+    },
+    {
+      "id": "patch-adblock-filters",
+      "category": "content-blocking",
+      "title": "Modular Ad Blocking & Filter Subscription Engine",
+      "summary": "Category-based filtering with EasyList/AdGuard/hosts subset parsing, cosmetic CSS hiding, whitelist/exception handling, Room v3 persistence for filter subscriptions, and honest reporting of Android WebView shouldInterceptRequest coverage.",
+      "severity": "major"
+    },
+    {
+      "id": "patch-userscripts",
+      "category": "extensibility",
+      "title": "Native Userscript Manager",
+      "summary": "Nonce-gated JavaScript bridge, SSRF-checked URL fetching, explicit install/update permission review dialog, per-script isolated storage, run-at stage injection, repo import support, and 7-tab management UI.",
+      "severity": "feature"
+    },
+    {
+      "id": "patch-ux-layout-homepage",
+      "category": "ux-customization",
+      "title": "Customizable Homepage, Top/Bottom Address Bar & Navigation Polish",
+      "summary": "Customizable homepage dashboard (grid/list shortcuts, columns, icon sizes, wallpapers, themes, search engines), advanced long-press context menu, top/bottom address bar placement with IME padding, and preserved overlay sheet back-stack navigation.",
+      "severity": "feature"
+    },
+    {
+      "id": "patch-release-signing-aab",
+      "category": "release-engineering",
+      "title": "Hardened APK Signing, Signed Release AAB & Patch Catalog",
+      "summary": "Automated APK v1/v2/v3 signature verification (apksigner), signed Android App Bundle (.aab) generation and jarsigner verification, SHA-256 checksums, certificate fingerprint reporting, ProGuard @JavascriptInterface keep rules, and automated release patch catalog.",
+      "severity": "infrastructure"
+    }
+  ]
+}
