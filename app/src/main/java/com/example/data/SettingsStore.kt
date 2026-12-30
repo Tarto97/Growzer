@@ -17,8 +17,10 @@ import com.example.core.ShortcutLayout
 import com.example.privacy.adblock.AdBlockConfig
 import com.example.privacy.adblock.FilterCategory
 import com.example.privacy.adblock.PrivacyPreset
+import com.example.privacy.dns.ControlDProfile
 import com.example.privacy.dns.DnsConfig
 import com.example.privacy.dns.DnsFallbackPolicy
+import com.example.privacy.dns.DnsFilterCategory
 import com.example.privacy.dns.DnsMode
 import com.example.privacy.dns.DnsProtocol
 import com.example.privacy.dns.DnsProviderPreset
@@ -70,8 +72,14 @@ class SettingsStore(private val context: Context) {
         val DNS_CUSTOM_DOH_URL = stringPreferencesKey("dns_custom_doh_url")
         val DNS_CUSTOM_DOT_HOST = stringPreferencesKey("dns_custom_dot_host")
         val DNS_FALLBACK_POLICY = stringPreferencesKey("dns_fallback_policy")
+        val DNS_SUPPORT_IPV4 = booleanPreferencesKey("dns_support_ipv4")
         val DNS_SUPPORT_IPV6 = booleanPreferencesKey("dns_support_ipv6")
         val DNS_CACHE_ENABLED = booleanPreferencesKey("dns_cache_enabled")
+        val DNS_CONTROLD_PROFILE = stringPreferencesKey("dns_controld_profile")
+        val DNS_WEBVIEW_PROXY_ENABLED = booleanPreferencesKey("dns_webview_proxy_enabled")
+        val DNS_LOCAL_FILTER_ENABLED = booleanPreferencesKey("dns_local_filter_enabled")
+        val DNS_FILTER_CATEGORIES = stringPreferencesKey("dns_filter_categories")
+        val DNS_CUSTOM_BLOCKED_DOMAINS = stringPreferencesKey("dns_custom_blocked_domains")
 
         // Ad Blocking Engine Config Keys
         val AB_MASTER_ENABLED = booleanPreferencesKey("ab_master_enabled")
@@ -165,19 +173,39 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    private fun readDnsConfig(prefs: Preferences): DnsConfig = DnsConfig(
-        enabled = prefs[Keys.DNS_ENABLED] ?: false,
-        mode = DnsMode.fromId(prefs[Keys.DNS_MODE] ?: DnsMode.AUTOMATIC.id),
-        protocol = DnsProtocol.fromId(prefs[Keys.DNS_PROTOCOL] ?: DnsProtocol.DOH.id),
-        providerPreset = DnsProviderPreset.fromId(prefs[Keys.DNS_PROVIDER] ?: DnsProviderPreset.CLOUDFLARE.id),
-        customDohUrl = prefs[Keys.DNS_CUSTOM_DOH_URL] ?: "",
-        customDotHostname = prefs[Keys.DNS_CUSTOM_DOT_HOST] ?: "",
-        fallbackPolicy = DnsFallbackPolicy.fromId(
-            prefs[Keys.DNS_FALLBACK_POLICY] ?: DnsFallbackPolicy.ENCRYPTED_THEN_SYSTEM.id
-        ),
-        supportIpv6 = prefs[Keys.DNS_SUPPORT_IPV6] ?: true,
-        cacheEnabled = prefs[Keys.DNS_CACHE_ENABLED] ?: true
-    )
+    private fun readDnsConfig(prefs: Preferences): DnsConfig {
+        val rawFilterCats = prefs[Keys.DNS_FILTER_CATEGORIES]
+        val filterCats = if (rawFilterCats == null) {
+            DnsFilterCategory.defaultEnabled()
+        } else {
+            rawFilterCats.split(',').mapNotNull { DnsFilterCategory.fromId(it.trim()) }.toSet()
+        }
+        val rawBlocked = prefs[Keys.DNS_CUSTOM_BLOCKED_DOMAINS]
+        val blockedDomains = if (rawBlocked.isNullOrBlank()) {
+            emptySet()
+        } else {
+            rawBlocked.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        }
+        return DnsConfig(
+            enabled = prefs[Keys.DNS_ENABLED] ?: false,
+            mode = DnsMode.fromId(prefs[Keys.DNS_MODE] ?: DnsMode.AUTOMATIC.id),
+            protocol = DnsProtocol.fromId(prefs[Keys.DNS_PROTOCOL] ?: DnsProtocol.DOH.id),
+            providerPreset = DnsProviderPreset.fromId(prefs[Keys.DNS_PROVIDER] ?: DnsProviderPreset.CONTROLD.id),
+            controlDProfile = ControlDProfile.fromId(prefs[Keys.DNS_CONTROLD_PROFILE] ?: ControlDProfile.ADS_AND_TRACKING.id),
+            customDohUrl = prefs[Keys.DNS_CUSTOM_DOH_URL] ?: "",
+            customDotHostname = prefs[Keys.DNS_CUSTOM_DOT_HOST] ?: "",
+            fallbackPolicy = DnsFallbackPolicy.fromId(
+                prefs[Keys.DNS_FALLBACK_POLICY] ?: DnsFallbackPolicy.ENCRYPTED_THEN_SYSTEM.id
+            ),
+            supportIpv4 = prefs[Keys.DNS_SUPPORT_IPV4] ?: true,
+            supportIpv6 = prefs[Keys.DNS_SUPPORT_IPV6] ?: true,
+            cacheEnabled = prefs[Keys.DNS_CACHE_ENABLED] ?: true,
+            webViewProxyEnabled = prefs[Keys.DNS_WEBVIEW_PROXY_ENABLED] ?: true,
+            localDnsFilterEnabled = prefs[Keys.DNS_LOCAL_FILTER_ENABLED] ?: false,
+            dnsFilterCategories = filterCats,
+            dnsCustomBlockedDomains = blockedDomains
+        )
+    }
 
     suspend fun updateDnsConfig(transform: (DnsConfig) -> DnsConfig) {
         context.growzerPrefs.edit { prefs ->
@@ -186,11 +214,17 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.DNS_MODE] = next.mode.id
             prefs[Keys.DNS_PROTOCOL] = next.protocol.id
             prefs[Keys.DNS_PROVIDER] = next.providerPreset.id
+            prefs[Keys.DNS_CONTROLD_PROFILE] = next.controlDProfile.id
             prefs[Keys.DNS_CUSTOM_DOH_URL] = next.customDohUrl.trim()
             prefs[Keys.DNS_CUSTOM_DOT_HOST] = next.customDotHostname.trim()
             prefs[Keys.DNS_FALLBACK_POLICY] = next.fallbackPolicy.id
+            prefs[Keys.DNS_SUPPORT_IPV4] = next.supportIpv4
             prefs[Keys.DNS_SUPPORT_IPV6] = next.supportIpv6
             prefs[Keys.DNS_CACHE_ENABLED] = next.cacheEnabled
+            prefs[Keys.DNS_WEBVIEW_PROXY_ENABLED] = next.webViewProxyEnabled
+            prefs[Keys.DNS_LOCAL_FILTER_ENABLED] = next.localDnsFilterEnabled
+            prefs[Keys.DNS_FILTER_CATEGORIES] = next.dnsFilterCategories.joinToString(",") { it.id }
+            prefs[Keys.DNS_CUSTOM_BLOCKED_DOMAINS] = next.dnsCustomBlockedDomains.joinToString(",")
         }
     }
 

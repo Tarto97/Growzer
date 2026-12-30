@@ -67,6 +67,7 @@ import com.example.ui.sheets.BlockRulesSheet
 import com.example.ui.sheets.BookmarksSheet
 import com.example.ui.sheets.ClearDataSheet
 import com.example.ui.sheets.CustomizeMenuSheet
+import com.example.ui.sheets.DnsDiagnosticsSheet
 import com.example.ui.sheets.DownloadsSheet
 import com.example.ui.sheets.FilterListsSheet
 import com.example.ui.sheets.HistorySheet
@@ -547,12 +548,30 @@ fun GrowzerBrowserScreen(
             ActiveSheet.PRIVATE_DNS -> PrivateDnsSheet(
                 config = state.dnsConfig,
                 status = state.dnsStatus,
+                diagnostics = state.dnsDiagnostics,
                 testResult = state.dnsTestResult,
                 isTesting = state.isTestingDns,
                 onUpdateConfig = { viewModel.updateDnsConfig(it) },
+                onToggleDnsFilterCategory = { cat, en -> viewModel.toggleDnsFilterCategory(cat, en) },
+                onAddCustomBlockedDomain = { viewModel.addDnsCustomBlockedDomain(it) },
+                onRemoveCustomBlockedDomain = { viewModel.removeDnsCustomBlockedDomain(it) },
+                onOpenDiagnostics = {
+                    viewModel.refreshDnsDiagnostics()
+                    viewModel.openSheet(ActiveSheet.DNS_DIAGNOSTICS)
+                },
                 onTestConnection = { viewModel.testDnsConnection() },
                 onClearCache = { viewModel.clearDnsCache() },
                 onResetConfig = { viewModel.resetDnsConfig() },
+                onClose = { viewModel.closeSheet() }
+            )
+
+            ActiveSheet.DNS_DIAGNOSTICS -> DnsDiagnosticsSheet(
+                diagnostics = state.dnsDiagnostics,
+                testResult = state.dnsTestResult,
+                isTesting = state.isTestingDns,
+                onRunProbe = { viewModel.testDnsConnection() },
+                onRefresh = { viewModel.refreshDnsDiagnostics() },
+                onClearCache = { viewModel.clearDnsCache() },
                 onClose = { viewModel.closeSheet() }
             )
 

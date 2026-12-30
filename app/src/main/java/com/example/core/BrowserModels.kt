@@ -14,6 +14,7 @@ import com.example.data.WhitelistedDomainEntity
 import com.example.privacy.adblock.AdBlockConfig
 import com.example.privacy.adblock.PrivacyStatsSnapshot
 import com.example.privacy.dns.DnsConfig
+import com.example.privacy.dns.DnsDiagnosticsSnapshot
 import com.example.privacy.dns.DnsStatusSnapshot
 import com.example.privacy.dns.DnsTestResult
 import com.example.ui.theme.AccentPreset
@@ -149,7 +150,8 @@ enum class ActiveSheet {
     PRIVATE_DNS,
     AD_BLOCK_SETTINGS,
     FILTER_LISTS,
-    WHITELIST
+    WHITELIST,
+    DNS_DIAGNOSTICS
 }
 
 data class FindInPageState(
@@ -204,6 +206,7 @@ data class BrowserUiState(
     val backgroundTabPulseCount: Int = 0,
     val dnsConfig: DnsConfig = DnsConfig(),
     val dnsStatus: DnsStatusSnapshot = DnsStatusSnapshot(),
+    val dnsDiagnostics: DnsDiagnosticsSnapshot = DnsDiagnosticsSnapshot(),
     val dnsTestResult: DnsTestResult? = null,
     val isTestingDns: Boolean = false,
     val adBlockConfig: AdBlockConfig = AdBlockConfig(),

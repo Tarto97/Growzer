@@ -21,23 +21,27 @@ import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /**
  * Browser-level Private DNS resolver implementing OkHttp's Dns interface.
  *
- * Supports:
- * - DNS-over-HTTPS (RFC 8484 wire format over HTTPS POST with strict TLS verification)
- * - DNS-over-TLS (RFC 7858 port 853 with strict endpoint hostname verification)
- * - TTL-bounded in-memory DNS cache (no DNS query history logged by default)
- * - Strict (fail-closed) vs Encrypted->System fallback policies
- * - IPv4 (A) and IPv6 (AAAA) resolution
+ * Covers:
+ * - OkHttp controlled HTTP stack (filter subscription updates, probes)
+ * - DownloadCoordinator (inherits [controlledHttpClient])
+ * - LocalDnsProxyServer (bridges Android WebView via androidx.webkit.ProxyController)
  *
- * Scope note: Android WebView uses Chromium's internal network stack and does not expose
- * a public per-WebView DNS resolver hook. This manager governs Growzer's controlled OkHttp
- * stack (filter subscription downloads, download manager, and DNS diagnostics) without
- * requiring VPN permissions or HTTPS MITM interception.
+ * Security & privacy guarantees:
+ * - DoH (RFC 8484 POST application/dns-message) & DoT (RFC 7858 port 853) with strict TLS checks
+ * - TTL-bounded in-memory DNS cache (zero query history logging by default)
+ * - Redacts potential custom resolver IDs/tokens from errors & diagnostic summaries
+ * - Strict Mode fails closed without falling back to unencrypted system DNS
+ * - Never modifies Android system-wide Private DNS or other applications
  */
 class PrivateDnsManager : Dns {
 
@@ -49,6 +53,9 @@ class PrivateDnsManager : Dns {
     private val dnsMessageMediaType = "application/dns-message".toMediaType()
     private val cache = ConcurrentHashMap<String, CacheEntry>()
     private val txIdGen = AtomicInteger(1)
+    private val cacheHits = AtomicLong(0L)
+    private val cacheMisses = AtomicLong(0L)
+    private val fallbackEvents = AtomicLong(0L)
 
     @Volatile
     private var currentConfig: DnsConfig = DnsConfig()
@@ -56,18 +63,34 @@ class PrivateDnsManager : Dns {
     private val _status = MutableStateFlow(DnsStatusSnapshot())
     val status: StateFlow<DnsStatusSnapshot> = _status.asStateFlow()
 
-    // Dedicated bootstrap HTTP client so DoH endpoints never recurse through themselves
+    // Dedicated bootstrap resolver so DoH/DoT endpoints never recurse through themselves
     private val bootstrapDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
-            val preset = currentConfig.providerPreset
-            if (currentConfig.mode != DnsMode.CUSTOM &&
-                (hostname.equals(URI(preset.dohUrl.ifBlank { "https://invalid" }).host, ignoreCase = true) ||
-                    hostname.equals(preset.dotHostname, ignoreCase = true))
-            ) {
-                val ips = preset.bootstrapIps.mapNotNull { ip ->
-                    runCatching { InetAddress.getByName(ip) }.getOrNull()
+            val cfg = currentConfig
+            if (cfg.mode != DnsMode.CUSTOM) {
+                val activeDohHost = runCatching { URI(cfg.activeDohUrl.ifBlank { "https://invalid" }).host }.getOrNull()
+                if (hostname.equals(activeDohHost, ignoreCase = true) ||
+                    hostname.equals(cfg.activeDotHostname, ignoreCase = true)
+                ) {
+                    val ips = cfg.activeBootstrapIps.mapNotNull { ip ->
+                        runCatching { InetAddress.getByName(ip) }.getOrNull()
+                    }
+                    if (ips.isNotEmpty()) return ips
                 }
-                if (ips.isNotEmpty()) return ips
+                // Check fallback catalog presets too (for AUTO_BEST health failover)
+                DnsProviderPreset.entries.forEach { preset ->
+                    if (preset != DnsProviderPreset.CUSTOM) {
+                        val pHost = runCatching { URI(preset.dohUrl).host }.getOrNull()
+                        if (hostname.equals(pHost, ignoreCase = true) ||
+                            hostname.equals(preset.dotHostname, ignoreCase = true)
+                        ) {
+                            val ips = preset.bootstrapIps.mapNotNull { ip ->
+                                runCatching { InetAddress.getByName(ip) }.getOrNull()
+                            }
+                            if (ips.isNotEmpty()) return ips
+                        }
+                    }
+                }
             }
             return Dns.SYSTEM.lookup(hostname)
         }
@@ -84,8 +107,8 @@ class PrivateDnsManager : Dns {
     }
 
     /**
-     * Controlled OkHttp client for Growzer subsystems (filter updates, downloads, probes).
-     * Routes all DNS lookups through this PrivateDnsManager with standard TLS verification.
+     * Controlled OkHttp client for Growzer subsystems (filter updates, downloads, diagnostics).
+     * Routes DNS lookups through this PrivateDnsManager while preserving standard TLS validation.
      */
     val controlledHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -101,8 +124,10 @@ class PrivateDnsManager : Dns {
             config.mode != currentConfig.mode ||
             config.protocol != currentConfig.protocol ||
             config.providerPreset != currentConfig.providerPreset ||
+            config.controlDProfile != currentConfig.controlDProfile ||
             config.customDohUrl != currentConfig.customDohUrl ||
             config.customDotHostname != currentConfig.customDotHostname ||
+            config.supportIpv4 != currentConfig.supportIpv4 ||
             config.supportIpv6 != currentConfig.supportIpv6
 
         currentConfig = config
@@ -121,22 +146,71 @@ class PrivateDnsManager : Dns {
             state = state,
             activeProviderLabel = config.activeProviderLabel,
             activeProtocol = if (config.enabled) config.protocol else DnsProtocol.SYSTEM,
-            activeEndpoint = config.activeEndpointDisplay,
+            activeEndpoint = config.maskedEndpointDisplay,
             cacheEntryCount = cache.size,
+            cacheHits = cacheHits.get(),
+            cacheMisses = cacheMisses.get(),
+            fallbackEvents = fallbackEvents.get(),
             lastError = if (!config.enabled) null else _status.value.lastError
         )
     }
 
+    fun currentUpstreamCategories(): Set<DnsFilterCategory> = currentConfig.activeUpstreamCategories
+
     fun clearCache() {
         cache.clear()
-        _status.value = _status.value.copy(cacheEntryCount = 0)
+        cacheHits.set(0L)
+        cacheMisses.set(0L)
+        _status.value = _status.value.copy(
+            cacheEntryCount = 0,
+            cacheHits = 0L,
+            cacheMisses = 0L
+        )
+    }
+
+    fun buildDiagnostics(
+        webViewCoverage: WebViewDnsCoverageState,
+        proxyStats: ProxyStatsSnapshot,
+        downloadManagerCovered: Boolean = true,
+        filterUpdatesCovered: Boolean = true
+    ): DnsDiagnosticsSnapshot {
+        val cfg = currentConfig
+        val snap = _status.value
+        val encryptedActive = cfg.enabled && cfg.protocol != DnsProtocol.SYSTEM
+        return DnsDiagnosticsSnapshot(
+            providerLabel = cfg.activeProviderLabel,
+            protocolLabel = if (cfg.enabled) cfg.protocol.label else "System Default",
+            maskedEndpoint = cfg.maskedEndpointDisplay,
+            connectionState = snap.state,
+            webViewCoverage = webViewCoverage,
+            okHttpCovered = encryptedActive,
+            downloadManagerCovered = encryptedActive && downloadManagerCovered,
+            filterUpdatesCovered = encryptedActive && filterUpdatesCovered,
+            proxyPort = proxyStats.boundPort,
+            proxyRequestsServed = proxyStats.requestsServed,
+            proxyConnectTunnels = proxyStats.connectTunnels,
+            proxyDnsFailures = proxyStats.dnsFailures,
+            localFilterBlocks = proxyStats.localFilterBlocks,
+            ipv4Enabled = cfg.supportIpv4,
+            ipv6Enabled = cfg.supportIpv6,
+            lastIpv4Count = snap.lastIpv4Count,
+            lastIpv6Count = snap.lastIpv6Count,
+            lastLatencyMs = snap.lastLatencyMs,
+            cacheEnabled = cfg.cacheEnabled,
+            cacheEntryCount = cache.size,
+            cacheHits = cacheHits.get(),
+            cacheMisses = cacheMisses.get(),
+            fallbackEvents = fallbackEvents.get(),
+            queryLoggingEnabled = false,
+            systemDnsModified = false,
+            lastError = snap.lastError ?: proxyStats.lastError
+        )
     }
 
     override fun lookup(hostname: String): List<InetAddress> {
         val cleanHost = hostname.trim()
         if (cleanHost.isEmpty()) throw UnknownHostException("Empty hostname")
 
-        // Skip resolution for literal IP addresses
         if (isIpLiteral(cleanHost)) {
             return listOf(InetAddress.getByName(cleanHost))
         }
@@ -146,21 +220,19 @@ class PrivateDnsManager : Dns {
             return Dns.SYSTEM.lookup(cleanHost)
         }
 
-        val cacheKey = "${cleanHost.lowercase()}|${cfg.supportIpv6}"
+        val cacheKey = "${cleanHost.lowercase()}|v4=${cfg.supportIpv4}|v6=${cfg.supportIpv6}"
         if (cfg.cacheEnabled) {
             val cached = cache[cacheKey]
             if (cached != null && cached.expiresAtMs > System.currentTimeMillis() && cached.addresses.isNotEmpty()) {
+                cacheHits.incrementAndGet()
                 return cached.addresses
             }
+            cacheMisses.incrementAndGet()
         }
 
         val started = System.nanoTime()
         return try {
-            val (addresses, ttlSec) = when (cfg.protocol) {
-                DnsProtocol.DOH -> resolveViaDoh(cleanHost, cfg)
-                DnsProtocol.DOT -> resolveViaDot(cleanHost, cfg)
-                DnsProtocol.SYSTEM -> Dns.SYSTEM.lookup(cleanHost) to 60L
-            }
+            val (addresses, ttlSec, usedProviderLabel) = resolveWithPolicy(cleanHost, cfg)
             if (addresses.isEmpty()) {
                 throw UnknownHostException("Encrypted DNS returned no records for $cleanHost")
             }
@@ -168,30 +240,35 @@ class PrivateDnsManager : Dns {
                 putCache(cacheKey, addresses, ttlSec)
             }
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-            recordSuccess(cfg, elapsedMs, addresses)
+            recordSuccess(cfg, elapsedMs, addresses, usedProviderLabel)
             addresses
         } catch (e: Exception) {
+            val safeError = DnsSanitizer.redactMessage(e.message) ?: "Encrypted DNS lookup failed"
             if (cfg.fallbackPolicy == DnsFallbackPolicy.STRICT) {
-                recordFailure(cfg, e.message ?: "Encrypted DNS lookup failed (strict mode)")
-                throw UnknownHostException("Strict Private DNS failed for $cleanHost: ${e.message}")
+                recordFailure(cfg, "$safeError (strict mode — no fallback)")
+                throw UnknownHostException("Strict Private DNS failed: $safeError")
             }
-            // Non-strict fallback policy
             try {
-                val fallback = Dns.SYSTEM.lookup(cleanHost)
+                val fallback = filterAddressFamilies(Dns.SYSTEM.lookup(cleanHost), cfg)
+                    .ifEmpty { Dns.SYSTEM.lookup(cleanHost) }
+                fallbackEvents.incrementAndGet()
                 val elapsedMs = (System.nanoTime() - started) / 1_000_000L
                 _status.value = _status.value.copy(
                     state = DnsConnectionState.DEGRADED_FALLBACK,
                     activeProviderLabel = cfg.activeProviderLabel,
                     activeProtocol = cfg.protocol,
-                    activeEndpoint = cfg.activeEndpointDisplay,
+                    activeEndpoint = cfg.maskedEndpointDisplay,
                     lastLatencyMs = elapsedMs,
                     lastCheckedAtMs = System.currentTimeMillis(),
-                    lastError = "Fell back to system DNS: ${e.message}",
-                    cacheEntryCount = cache.size
+                    lastError = "Fell back to system DNS: $safeError",
+                    cacheEntryCount = cache.size,
+                    cacheHits = cacheHits.get(),
+                    cacheMisses = cacheMisses.get(),
+                    fallbackEvents = fallbackEvents.get()
                 )
                 fallback
             } catch (fallbackErr: Exception) {
-                recordFailure(cfg, fallbackErr.message ?: e.message ?: "DNS resolution failed")
+                recordFailure(cfg, DnsSanitizer.redactMessage(fallbackErr.message) ?: safeError)
                 throw UnknownHostException("DNS resolution failed for $cleanHost")
             }
         }
@@ -202,7 +279,7 @@ class PrivateDnsManager : Dns {
         _status.value = _status.value.copy(
             state = DnsConnectionState.CONNECTING,
             activeProviderLabel = cfg.activeProviderLabel,
-            activeEndpoint = cfg.activeEndpointDisplay,
+            activeEndpoint = cfg.maskedEndpointDisplay,
             lastError = null
         )
 
@@ -222,18 +299,14 @@ class PrivateDnsManager : Dns {
 
         val started = System.nanoTime()
         return@withContext try {
-            val resolved = if (!cfg.enabled || cfg.protocol == DnsProtocol.SYSTEM) {
-                Dns.SYSTEM.lookup(sampleHost)
+            val (resolved, _, usedProvider) = if (!cfg.enabled || cfg.protocol == DnsProtocol.SYSTEM) {
+                Triple(filterAddressFamilies(Dns.SYSTEM.lookup(sampleHost), cfg), 60L, "System DNS")
             } else {
-                when (cfg.protocol) {
-                    DnsProtocol.DOH -> resolveViaDoh(sampleHost, cfg).first
-                    DnsProtocol.DOT -> resolveViaDot(sampleHost, cfg).first
-                    DnsProtocol.SYSTEM -> Dns.SYSTEM.lookup(sampleHost)
-                }
+                resolveWithPolicy(sampleHost, cfg)
             }
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-            val ipv4 = resolved.filterIsInstance<Inet4Address>().map { it.hostAddress ?: "" }.filter { it.isNotBlank() }
-            val ipv6 = resolved.filterIsInstance<Inet6Address>().map { it.hostAddress ?: "" }.filter { it.isNotBlank() }
+            val ipv4 = resolved.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
+            val ipv6 = resolved.filterIsInstance<Inet6Address>().mapNotNull { it.hostAddress }
 
             if (!cfg.enabled) {
                 _status.value = _status.value.copy(
@@ -243,15 +316,18 @@ class PrivateDnsManager : Dns {
                     lastIpv4Count = ipv4.size,
                     lastIpv6Count = ipv6.size,
                     lastError = null,
-                    cacheEntryCount = cache.size
+                    cacheEntryCount = cache.size,
+                    cacheHits = cacheHits.get(),
+                    cacheMisses = cacheMisses.get(),
+                    fallbackEvents = fallbackEvents.get()
                 )
             } else {
-                recordSuccess(cfg, elapsedMs, resolved)
+                recordSuccess(cfg, elapsedMs, resolved, usedProvider)
             }
 
             DnsTestResult(
                 success = resolved.isNotEmpty(),
-                providerLabel = cfg.activeProviderLabel,
+                providerLabel = usedProvider,
                 protocol = if (cfg.enabled) cfg.protocol else DnsProtocol.SYSTEM,
                 sampleHost = sampleHost,
                 latencyMs = elapsedMs,
@@ -260,14 +336,19 @@ class PrivateDnsManager : Dns {
             )
         } catch (e: Exception) {
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-            val usedFallback = cfg.enabled && cfg.fallbackPolicy != DnsFallbackPolicy.STRICT
-            if (usedFallback) {
-                val fallback = runCatching { Dns.SYSTEM.lookup(sampleHost) }.getOrNull().orEmpty()
+            val safeError = DnsSanitizer.redactMessage(e.message) ?: "Encrypted DNS unreachable"
+            val allowFallback = cfg.enabled && cfg.fallbackPolicy != DnsFallbackPolicy.STRICT
+            if (allowFallback) {
+                val fallback = runCatching {
+                    filterAddressFamilies(Dns.SYSTEM.lookup(sampleHost), cfg)
+                }.getOrNull().orEmpty()
+                if (fallback.isNotEmpty()) fallbackEvents.incrementAndGet()
                 _status.value = _status.value.copy(
                     state = if (fallback.isNotEmpty()) DnsConnectionState.DEGRADED_FALLBACK else DnsConnectionState.FAILED,
                     lastLatencyMs = elapsedMs,
                     lastCheckedAtMs = System.currentTimeMillis(),
-                    lastError = e.message ?: "Encrypted DNS unreachable"
+                    lastError = safeError,
+                    fallbackEvents = fallbackEvents.get()
                 )
                 DnsTestResult(
                     success = fallback.isNotEmpty(),
@@ -278,31 +359,67 @@ class PrivateDnsManager : Dns {
                     ipv4Addresses = fallback.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress },
                     ipv6Addresses = fallback.filterIsInstance<Inet6Address>().mapNotNull { it.hostAddress },
                     usedFallback = true,
-                    errorMessage = "Encrypted resolver failed (${e.message}); used system DNS fallback."
+                    errorMessage = "Encrypted resolver failed ($safeError); used system DNS fallback."
                 )
             } else {
-                recordFailure(cfg, e.message ?: "Connection failed")
+                recordFailure(cfg, safeError)
                 DnsTestResult(
                     success = false,
                     providerLabel = cfg.activeProviderLabel,
                     protocol = cfg.protocol,
                     sampleHost = sampleHost,
                     latencyMs = elapsedMs,
-                    errorMessage = e.message ?: "Encrypted DNS unreachable"
+                    errorMessage = safeError
                 )
             }
         }
     }
 
-    private fun resolveViaDoh(hostname: String, cfg: DnsConfig): Pair<List<InetAddress>, Long> {
-        val dohUrl = cfg.activeDohUrl
+    private fun resolveWithPolicy(hostname: String, cfg: DnsConfig): Triple<List<InetAddress>, Long, String> {
+        val primaryResult = try {
+            val (addrs, ttl) = when (cfg.protocol) {
+                DnsProtocol.DOH -> resolveViaDoh(hostname, cfg.activeDohUrl, cfg)
+                DnsProtocol.DOT -> resolveViaDot(hostname, cfg.activeDotHostname, cfg)
+                DnsProtocol.SYSTEM -> filterAddressFamilies(Dns.SYSTEM.lookup(hostname), cfg) to 60L
+            }
+            return Triple(addrs, ttl, cfg.activeProviderLabel)
+        } catch (e: Exception) {
+            if (cfg.fallbackPolicy != DnsFallbackPolicy.AUTO_BEST || cfg.mode == DnsMode.CUSTOM) {
+                throw e
+            }
+            e
+        }
+
+        // AUTO_BEST mode tries healthy backup encrypted providers before system DNS
+        val backups = listOf(DnsProviderPreset.CONTROLD, DnsProviderPreset.CLOUDFLARE, DnsProviderPreset.QUAD9)
+            .filter { it != cfg.providerPreset }
+
+        var lastError: Exception = primaryResult
+        for (backup in backups) {
+            try {
+                val (addrs, ttl) = when (cfg.protocol) {
+                    DnsProtocol.DOH -> resolveViaDoh(hostname, backup.dohUrl, cfg)
+                    DnsProtocol.DOT -> resolveViaDot(hostname, backup.dotHostname, cfg)
+                    DnsProtocol.SYSTEM -> break
+                }
+                if (addrs.isNotEmpty()) {
+                    fallbackEvents.incrementAndGet()
+                    return Triple(addrs, ttl, "${backup.label} (Encrypted Backup)")
+                }
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError
+    }
+
+    private fun resolveViaDoh(hostname: String, dohUrl: String, cfg: DnsConfig): Pair<List<InetAddress>, Long> {
         val check = DnsValidator.validateDohUrl(dohUrl)
         if (!check.isValid) throw IllegalArgumentException(check.errorMessage ?: "Invalid DoH URL")
 
         val results = mutableListOf<InetAddress>()
         var minTtl = Long.MAX_VALUE
-
-        val types = if (cfg.supportIpv6) listOf(DnsWireCodec.TYPE_A, DnsWireCodec.TYPE_AAAA) else listOf(DnsWireCodec.TYPE_A)
+        val types = buildQueryTypes(cfg)
         var firstError: Exception? = null
 
         for (type in types) {
@@ -324,8 +441,7 @@ class PrivateDnsManager : Dns {
                     if (decoded.rcode == 0 && decoded.addresses.isNotEmpty()) {
                         results.addAll(decoded.addresses)
                         minTtl = minOf(minTtl, decoded.minTtlSeconds)
-                    } else if (decoded.rcode == 3 && type == DnsWireCodec.TYPE_A) {
-                        // NXDOMAIN
+                    } else if (decoded.rcode == 3 && type == types.first()) {
                         throw UnknownHostException("NXDOMAIN for $hostname")
                     }
                 }
@@ -340,8 +456,7 @@ class PrivateDnsManager : Dns {
         return results to (if (minTtl == Long.MAX_VALUE) 60L else minTtl)
     }
 
-    private fun resolveViaDot(hostname: String, cfg: DnsConfig): Pair<List<InetAddress>, Long> {
-        val dotHost = cfg.activeDotHostname
+    private fun resolveViaDot(hostname: String, dotHost: String, cfg: DnsConfig): Pair<List<InetAddress>, Long> {
         val check = DnsValidator.validateDotHostname(dotHost)
         if (!check.isValid) throw IllegalArgumentException(check.errorMessage ?: "Invalid DoT hostname")
 
@@ -349,22 +464,22 @@ class PrivateDnsManager : Dns {
             ?: InetAddress.getByName(dotHost)
         val results = mutableListOf<InetAddress>()
         var minTtl = Long.MAX_VALUE
-        val types = if (cfg.supportIpv6) listOf(DnsWireCodec.TYPE_A, DnsWireCodec.TYPE_AAAA) else listOf(DnsWireCodec.TYPE_A)
+        val types = buildQueryTypes(cfg)
 
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
         val rawSocket = factory.createSocket() as SSLSocket
         rawSocket.use { socket ->
             val params = socket.sslParameters
-            params.serverNames = listOf(javax.net.ssl.SNIHostName(dotHost))
+            params.serverNames = listOf(SNIHostName(dotHost))
             socket.sslParameters = params
             socket.soTimeout = 5000
             socket.connect(InetSocketAddress(resolvedAddr, 853), 5000)
             socket.startHandshake()
 
-            val verified = javax.net.ssl.HttpsURLConnection.getDefaultHostnameVerifier()
+            val verified = HttpsURLConnection.getDefaultHostnameVerifier()
                 .verify(dotHost, socket.session)
             if (!verified) {
-                throw javax.net.ssl.SSLPeerUnverifiedException("DoT TLS certificate mismatch for $dotHost")
+                throw SSLPeerUnverifiedException("DoT TLS certificate mismatch for $dotHost")
             }
 
             val output = DataOutputStream(socket.outputStream)
@@ -391,6 +506,17 @@ class PrivateDnsManager : Dns {
         return results to (if (minTtl == Long.MAX_VALUE) 60L else minTtl)
     }
 
+    private fun buildQueryTypes(cfg: DnsConfig): List<Int> = buildList {
+        if (cfg.supportIpv4) add(DnsWireCodec.TYPE_A)
+        if (cfg.supportIpv6) add(DnsWireCodec.TYPE_AAAA)
+        if (isEmpty()) add(DnsWireCodec.TYPE_A)
+    }
+
+    private fun filterAddressFamilies(addresses: List<InetAddress>, cfg: DnsConfig): List<InetAddress> =
+        addresses.filter { addr ->
+            (cfg.supportIpv4 && addr is Inet4Address) || (cfg.supportIpv6 && addr is Inet6Address)
+        }
+
     private fun putCache(key: String, addresses: List<InetAddress>, ttlSeconds: Long) {
         if (cache.size >= 256) {
             val now = System.currentTimeMillis()
@@ -405,20 +531,29 @@ class PrivateDnsManager : Dns {
         )
     }
 
-    private fun recordSuccess(cfg: DnsConfig, elapsedMs: Long, addresses: List<InetAddress>) {
+    private fun recordSuccess(
+        cfg: DnsConfig,
+        elapsedMs: Long,
+        addresses: List<InetAddress>,
+        usedProviderLabel: String
+    ) {
         val v4 = addresses.count { it is Inet4Address }
         val v6 = addresses.count { it is Inet6Address }
         _status.value = DnsStatusSnapshot(
             state = DnsConnectionState.CONNECTED,
-            activeProviderLabel = cfg.activeProviderLabel,
+            activeProviderLabel = usedProviderLabel,
             activeProtocol = cfg.protocol,
-            activeEndpoint = cfg.activeEndpointDisplay,
+            activeEndpoint = cfg.maskedEndpointDisplay,
             lastLatencyMs = elapsedMs,
             lastCheckedAtMs = System.currentTimeMillis(),
             lastError = null,
             cacheEntryCount = cache.size,
+            cacheHits = cacheHits.get(),
+            cacheMisses = cacheMisses.get(),
+            fallbackEvents = fallbackEvents.get(),
             lastIpv4Count = v4,
-            lastIpv6Count = v6
+            lastIpv6Count = v6,
+            resolvedProviderOverride = if (usedProviderLabel != cfg.activeProviderLabel) usedProviderLabel else null
         )
     }
 
@@ -427,11 +562,14 @@ class PrivateDnsManager : Dns {
             state = DnsConnectionState.FAILED,
             activeProviderLabel = cfg.activeProviderLabel,
             activeProtocol = cfg.protocol,
-            activeEndpoint = cfg.activeEndpointDisplay,
+            activeEndpoint = cfg.maskedEndpointDisplay,
             lastLatencyMs = null,
             lastCheckedAtMs = System.currentTimeMillis(),
-            lastError = error,
-            cacheEntryCount = cache.size
+            lastError = DnsSanitizer.redactMessage(error),
+            cacheEntryCount = cache.size,
+            cacheHits = cacheHits.get(),
+            cacheMisses = cacheMisses.get(),
+            fallbackEvents = fallbackEvents.get()
         )
     }
 

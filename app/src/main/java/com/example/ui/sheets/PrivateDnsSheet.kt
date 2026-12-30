@@ -3,9 +3,12 @@ package com.example.ui.sheets
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,13 +17,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -48,9 +55,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.privacy.dns.ControlDProfile
 import com.example.privacy.dns.DnsConfig
 import com.example.privacy.dns.DnsConnectionState
+import com.example.privacy.dns.DnsDiagnosticsSnapshot
 import com.example.privacy.dns.DnsFallbackPolicy
+import com.example.privacy.dns.DnsFilterCategory
 import com.example.privacy.dns.DnsMode
 import com.example.privacy.dns.DnsProtocol
 import com.example.privacy.dns.DnsProviderPreset
@@ -60,13 +70,19 @@ import com.example.privacy.dns.DnsValidator
 import com.example.ui.theme.GrowzerThemeTokens
 import com.example.ui.theme.JetBrainsMono
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PrivateDnsSheet(
     config: DnsConfig,
     status: DnsStatusSnapshot,
+    diagnostics: DnsDiagnosticsSnapshot,
     testResult: DnsTestResult?,
     isTesting: Boolean,
     onUpdateConfig: ((DnsConfig) -> DnsConfig) -> Unit,
+    onToggleDnsFilterCategory: (DnsFilterCategory, Boolean) -> Unit,
+    onAddCustomBlockedDomain: (String) -> Unit,
+    onRemoveCustomBlockedDomain: (String) -> Unit,
+    onOpenDiagnostics: () -> Unit,
     onTestConnection: () -> Unit,
     onClearCache: () -> Unit,
     onResetConfig: () -> Unit,
@@ -75,8 +91,10 @@ fun PrivateDnsSheet(
     val colors = GrowzerThemeTokens.colors
     var dohDraft by remember(config.customDohUrl) { mutableStateOf(config.customDohUrl) }
     var dotDraft by remember(config.customDotHostname) { mutableStateOf(config.customDotHostname) }
+    var customDomainDraft by remember { mutableStateOf("") }
     val dohCheck = remember(dohDraft) { DnsValidator.validateDohUrl(dohDraft) }
     val dotCheck = remember(dotDraft) { DnsValidator.validateDotHostname(dotDraft) }
+    val domainCheck = remember(customDomainDraft) { DnsValidator.validateDomainEntry(customDomainDraft) }
 
     val stateColor = when (status.state) {
         DnsConnectionState.CONNECTED -> colors.accent
@@ -88,9 +106,12 @@ fun PrivateDnsSheet(
 
     GrowzerOverlayScreen(
         title = "Private DNS",
-        subtitle = "Encrypted DNS-over-HTTPS (DoH) & DNS-over-TLS (DoT)",
+        subtitle = "Browser-isolated DoH / DoT with Control D integration",
         onClose = onClose,
         headerActions = {
+            IconButton(onClick = onOpenDiagnostics, modifier = Modifier.testTag("dns_open_diagnostics_button")) {
+                Icon(Icons.Outlined.MonitorHeart, contentDescription = "Open DNS diagnostics", tint = colors.accentSecondary)
+            }
             IconButton(onClick = onResetConfig, modifier = Modifier.testTag("dns_reset_button")) {
                 Icon(Icons.Outlined.RestartAlt, contentDescription = "Reset DNS configuration", tint = colors.warning)
             }
@@ -100,7 +121,7 @@ fun PrivateDnsSheet(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Connection Status Card
+            // Connection Status & Master Toggle
             item {
                 GrowzerCard(isHighlighted = config.enabled && status.state == DnsConnectionState.CONNECTED) {
                     Column(
@@ -133,7 +154,7 @@ fun PrivateDnsSheet(
                         }
                         Text(config.activeProviderLabel, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                         Text(
-                            text = config.activeEndpointDisplay,
+                            text = config.maskedEndpointDisplay,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                             color = colors.textSecondary
                         )
@@ -144,11 +165,16 @@ fun PrivateDnsSheet(
                                 color = colors.textSecondary
                             )
                             Text(
-                                text = "Cache: ${status.cacheEntryCount} entries",
+                                text = "Cache: ${status.cacheEntryCount} (H:${status.cacheHits}/M:${status.cacheMisses})",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                                 color = colors.textSecondary
                             )
                         }
+                        Text(
+                            text = "WebView: ${diagnostics.webViewCoverage.label} • OkHttp: ${if (diagnostics.okHttpCovered) "Protected" else "System"} • Downloads: ${if (diagnostics.downloadManagerCovered) "Protected" else "System"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentSecondary
+                        )
                         if (!status.lastError.isNullOrBlank()) {
                             Text(status.lastError, style = MaterialTheme.typography.labelSmall, color = colors.danger)
                         }
@@ -156,12 +182,15 @@ fun PrivateDnsSheet(
                 }
             }
 
-            // Configuration Mode (Automatic / Provider / Custom)
+            // Configuration Mode
             item {
                 GrowzerCard {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Configuration Mode", style = MaterialTheme.typography.titleSmall, color = colors.accent)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
                             DnsMode.entries.forEach { mode ->
                                 FilterChip(
                                     selected = config.mode == mode,
@@ -170,7 +199,7 @@ fun PrivateDnsSheet(
                                             it.copy(
                                                 mode = mode,
                                                 providerPreset = if (mode == DnsMode.CUSTOM) DnsProviderPreset.CUSTOM
-                                                else if (it.providerPreset == DnsProviderPreset.CUSTOM) DnsProviderPreset.CLOUDFLARE
+                                                else if (it.providerPreset == DnsProviderPreset.CUSTOM) DnsProviderPreset.CONTROLD
                                                 else it.providerPreset
                                             )
                                         }
@@ -202,7 +231,7 @@ fun PrivateDnsSheet(
                             text = when (config.protocol) {
                                 DnsProtocol.DOH -> "RFC 8484 wire-format DNS encrypted inside HTTPS POST with strict TLS verification."
                                 DnsProtocol.DOT -> "RFC 7858 encrypted DNS over TCP/TLS port 853 with SNI & certificate hostname check."
-                                DnsProtocol.SYSTEM -> "Uses the Android device's standard OS DNS resolution."
+                                DnsProtocol.SYSTEM -> "Restores default OS DNS resolution without modifying Android system settings."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
@@ -211,12 +240,12 @@ fun PrivateDnsSheet(
                 }
             }
 
-            // Provider Presets (when not in Custom mode)
+            // Provider Catalog
             if (config.mode != DnsMode.CUSTOM) {
                 item {
                     GrowzerCard {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("DNS Provider", style = MaterialTheme.typography.titleSmall, color = colors.accent)
+                            Text("Verified DNS Provider Catalog", style = MaterialTheme.typography.titleSmall, color = colors.accent)
                             DnsProviderPreset.entries.filterNot { it == DnsProviderPreset.CUSTOM }.forEach { preset ->
                                 val selected = config.providerPreset == preset
                                 Surface(
@@ -227,10 +256,7 @@ fun PrivateDnsSheet(
                                         .fillMaxWidth()
                                         .clickable {
                                             onUpdateConfig {
-                                                it.copy(
-                                                    mode = DnsMode.PROVIDER,
-                                                    providerPreset = preset
-                                                )
+                                                it.copy(mode = DnsMode.PROVIDER, providerPreset = preset)
                                             }
                                         }
                                 ) {
@@ -270,22 +296,57 @@ fun PrivateDnsSheet(
                 }
             }
 
+            // Control D Free DNS Profiles (shown when Control D selected)
+            if (config.mode != DnsMode.CUSTOM && config.providerPreset == DnsProviderPreset.CONTROLD) {
+                item {
+                    GrowzerCard {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Control D Free DNS Profiles", style = MaterialTheme.typography.titleSmall, color = colors.accent)
+                            Text(
+                                text = "Officially documented freedns.controld.com profiles. For personalized account profiles, switch to Custom mode and enter your DoH URL or DoT hostname (tokens are masked in diagnostics).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ControlDProfile.entries.forEach { profile ->
+                                    FilterChip(
+                                        selected = config.controlDProfile == profile,
+                                        onClick = { onUpdateConfig { it.copy(controlDProfile = profile) } },
+                                        label = { Text(profile.label) }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${config.controlDProfile.description}\nIPv4: ${config.controlDProfile.ipv4Addresses.joinToString(", ")}\nIPv6: ${config.controlDProfile.ipv6Addresses.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
             // Custom Provider Configuration
             if (config.mode == DnsMode.CUSTOM) {
                 item {
                     GrowzerCard {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Custom DNS Provider", style = MaterialTheme.typography.titleSmall, color = colors.accent)
+                            Text("Custom DNS Endpoint", style = MaterialTheme.typography.titleSmall, color = colors.accent)
                             if (config.protocol == DnsProtocol.DOH) {
                                 OutlinedTextField(
                                     value = dohDraft,
                                     onValueChange = { dohDraft = it },
                                     label = { Text("DoH Endpoint URL") },
-                                    placeholder = { Text("https://dns.example.com/dns-query") },
+                                    placeholder = { Text("https://freedns.controld.com/p2") },
                                     isError = dohDraft.isNotBlank() && !dohCheck.isValid,
                                     supportingText = {
                                         if (dohDraft.isNotBlank() && !dohCheck.isValid) {
                                             Text(dohCheck.errorMessage ?: "Invalid URL", color = colors.danger)
+                                        } else {
+                                            Text("Custom resolver IDs are masked in logs and diagnostics.", color = colors.textSecondary)
                                         }
                                     },
                                     singleLine = true,
@@ -304,7 +365,7 @@ fun PrivateDnsSheet(
                                     value = dotDraft,
                                     onValueChange = { dotDraft = it },
                                     label = { Text("DoT Hostname") },
-                                    placeholder = { Text("dns.quad9.net") },
+                                    placeholder = { Text("p2.freedns.controld.com") },
                                     isError = dotDraft.isNotBlank() && !dotCheck.isValid,
                                     supportingText = {
                                         if (dotDraft.isNotBlank() && !dotCheck.isValid) {
@@ -328,11 +389,11 @@ fun PrivateDnsSheet(
                 }
             }
 
-            // Fallback Policy & IPv6/Cache
+            // Fallback Policy, Proxy & Address Family Options
             item {
                 GrowzerCard {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Fallback Policy & Options", style = MaterialTheme.typography.titleSmall, color = colors.accent)
+                        Text("Fallback Policy & Transport Options", style = MaterialTheme.typography.titleSmall, color = colors.accent)
                         DnsFallbackPolicy.entries.forEach { policy ->
                             val selected = config.fallbackPolicy == policy
                             Row(
@@ -341,7 +402,7 @@ fun PrivateDnsSheet(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { onUpdateConfig { it.copy(fallbackPolicy = policy) } }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                                    .padding(vertical = 8.dp, horizontal = 4.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -357,25 +418,114 @@ fun PrivateDnsSheet(
                             }
                         }
                         HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("IPv6 Resolution (AAAA)", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                                Text("Query both IPv4 and IPv6 records", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        ToggleRow(
+                            title = "WebView Loopback Proxy (Option A)",
+                            subtitle = "Route WebView via local 127.0.0.1 CONNECT tunnel (no MITM)",
+                            checked = config.webViewProxyEnabled,
+                            onCheckedChange = { checked -> onUpdateConfig { it.copy(webViewProxyEnabled = checked) } }
+                        )
+                        ToggleRow(
+                            title = "IPv4 Resolution (A)",
+                            subtitle = "Query standard IPv4 host records",
+                            checked = config.supportIpv4,
+                            onCheckedChange = { checked -> onUpdateConfig { it.copy(supportIpv4 = checked) } }
+                        )
+                        ToggleRow(
+                            title = "IPv6 Resolution (AAAA)",
+                            subtitle = "Query IPv6 host records when supported",
+                            checked = config.supportIpv6,
+                            onCheckedChange = { checked -> onUpdateConfig { it.copy(supportIpv6 = checked) } }
+                        )
+                        ToggleRow(
+                            title = "TTL DNS Cache",
+                            subtitle = "Cache records in memory (no query history logged)",
+                            checked = config.cacheEnabled,
+                            onCheckedChange = { checked -> onUpdateConfig { it.copy(cacheEnabled = checked) } }
+                        )
+                    }
+                }
+            }
+
+            // Control D-Inspired Local DNS Filtering Module
+            item {
+                GrowzerCard {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ToggleRow(
+                            title = "Local DNS Filtering Module",
+                            subtitle = "Independent from AdBlock & upstream provider; respects site whitelist first",
+                            checked = config.localDnsFilterEnabled,
+                            onCheckedChange = { checked -> onUpdateConfig { it.copy(localDnsFilterEnabled = checked) } }
+                        )
+                        if (config.localDnsFilterEnabled) {
+                            val upstream = config.activeUpstreamCategories
+                            DnsFilterCategory.entries.forEach { cat ->
+                                val handledUpstream = cat in upstream
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (handledUpstream) "${cat.label} (Provider + Local)" else cat.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = if (handledUpstream) "Also filtered upstream by ${config.providerPreset.label}" else cat.description,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    Switch(
+                                        checked = cat in config.dnsFilterCategories,
+                                        onCheckedChange = { onToggleDnsFilterCategory(cat, it) }
+                                    )
+                                }
                             }
-                            Switch(
-                                checked = config.supportIpv6,
-                                onCheckedChange = { checked -> onUpdateConfig { it.copy(supportIpv6 = checked) } }
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("TTL DNS Cache", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
-                                Text("Cache resolved records in memory (no query log)", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = customDomainDraft,
+                                    onValueChange = { customDomainDraft = it },
+                                    label = { Text("Block domain") },
+                                    placeholder = { Text("tracker.example.com") },
+                                    isError = customDomainDraft.isNotBlank() && !domainCheck.isValid,
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        if (domainCheck.isValid) {
+                                            onAddCustomBlockedDomain(customDomainDraft)
+                                            customDomainDraft = ""
+                                        }
+                                    },
+                                    enabled = domainCheck.isValid
+                                ) {
+                                    Icon(Icons.Outlined.Add, contentDescription = "Add blocked DNS domain", tint = colors.accent)
+                                }
                             }
-                            Switch(
-                                checked = config.cacheEnabled,
-                                onCheckedChange = { checked -> onUpdateConfig { it.copy(cacheEnabled = checked) } }
-                            )
+                            if (config.dnsCustomBlockedDomains.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    config.dnsCustomBlockedDomains.sorted().forEach { domain ->
+                                        FilterChip(
+                                            selected = true,
+                                            onClick = { onRemoveCustomBlockedDomain(domain) },
+                                            label = { Text(domain) },
+                                            trailingIcon = {
+                                                Icon(Icons.Outlined.Close, contentDescription = "Remove $domain", modifier = Modifier.size(16.dp))
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -402,20 +552,31 @@ fun PrivateDnsSheet(
                         Text(if (isTesting) "Testing…" else "Test DNS")
                     }
                     OutlinedButton(
-                        onClick = onClearCache,
-                        modifier = Modifier.weight(1f).testTag("dns_clear_cache_button")
+                        onClick = onOpenDiagnostics,
+                        modifier = Modifier.weight(1f).testTag("dns_diagnostics_button")
                     ) {
-                        Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Outlined.MonitorHeart, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Clear Cache")
+                        Text("Diagnostics")
                     }
+                }
+            }
+
+            item {
+                OutlinedButton(
+                    onClick = onClearCache,
+                    modifier = Modifier.fillMaxWidth().testTag("dns_clear_cache_button")
+                ) {
+                    Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Clear DNS Cache")
                 }
             }
 
             // Test Result Card
             if (testResult != null) {
                 item {
-                    GrowzerCard(isHighlighted = testResult.success) {
+                    GrowzerCard(isHighlighted = testResult.success && !testResult.usedFallback) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(
@@ -443,7 +604,7 @@ fun PrivateDnsSheet(
                 }
             }
 
-            // Transparent Android WebView Privacy Note
+            // Isolation & Scope Note
             item {
                 Surface(
                     color = colors.surfaceSecondary,
@@ -453,7 +614,7 @@ fun PrivateDnsSheet(
                     Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(Icons.Outlined.Info, contentDescription = null, tint = colors.accentSecondary, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "Scope & Privacy: Growzer routes its controlled OkHttp networking (filter updates, download manager, and DNS diagnostics) through this encrypted DNS resolver without logging query history or altering Android system DNS. Android System WebView uses Chromium's internal resolver and does not expose a per-WebView DNS hook without a VPN or MITM proxy.",
+                            text = "Isolation: Growzer DNS never changes Android system Private DNS or other apps. When WebView Loopback Proxy is active, Growzer binds a local 127.0.0.1 HTTP/HTTPS CONNECT tunnel via AndroidX ProxyController without decrypting TLS traffic. Open Diagnostics to verify live coverage.",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary
                         )
@@ -461,5 +622,22 @@ fun PrivateDnsSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = GrowzerThemeTokens.colors
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

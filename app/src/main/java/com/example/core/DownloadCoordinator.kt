@@ -6,6 +6,7 @@ import android.os.Environment
 import androidx.core.content.FileProvider
 import com.example.data.DownloadEntity
 import com.example.data.GrowzerRepository
+import com.example.privacy.dns.PrivateDnsManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,13 +24,15 @@ import java.util.concurrent.TimeUnit
  * Real HTTP/HTTPS file downloader storing files in app-scoped external storage
  * (no broad storage permissions required). Supports progress, pause/resume via
  * HTTP Range header, cancel, and FileProvider opening.
+ * Routes all DNS resolution through Growzer's [PrivateDnsManager].
  */
 class DownloadCoordinator(
     private val context: Context,
     private val repository: GrowzerRepository,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    dnsManager: PrivateDnsManager
 ) {
-    private val client = OkHttpClient.Builder()
+    private val client: OkHttpClient = dnsManager.controlledHttpClient.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)

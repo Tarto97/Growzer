@@ -250,8 +250,12 @@ fun PrivacyDashboardSheet(
             item {
                 GrowzerCard {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                        PrivacyNavRow(Icons.Outlined.Dns, "Private DNS", dnsConfig.activeEndpointDisplay, colors.accentSecondary) {
+                        PrivacyNavRow(Icons.Outlined.Dns, "Private DNS", dnsConfig.maskedEndpointDisplay, colors.accentSecondary) {
                             onOpenSheet(ActiveSheet.PRIVATE_DNS)
+                        }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.45f), modifier = Modifier.padding(horizontal = 14.dp))
+                        PrivacyNavRow(Icons.Outlined.NetworkCheck, "DNS Diagnostics & Isolation", "Verify WebView proxy, OkHttp & Downloads coverage", colors.accentSecondary) {
+                            onOpenSheet(ActiveSheet.DNS_DIAGNOSTICS)
                         }
                         HorizontalDivider(color = colors.border.copy(alpha = 0.45f), modifier = Modifier.padding(horizontal = 14.dp))
                         PrivacyNavRow(Icons.Outlined.Shield, "Ad Blocking Engine", "9 independent categories & filters", colors.accent) {

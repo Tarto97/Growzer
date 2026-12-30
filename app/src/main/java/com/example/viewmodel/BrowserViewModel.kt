@@ -73,12 +73,17 @@ import com.example.privacy.adblock.FilterCategory
 import com.example.privacy.adblock.FilterRuleParser
 import com.example.privacy.adblock.FilterSubscriptionManager
 import com.example.privacy.adblock.PrivacyPreset
+import com.example.privacy.dns.ControlDProfile
 import com.example.privacy.dns.DnsConfig
 import com.example.privacy.dns.DnsFallbackPolicy
+import com.example.privacy.dns.DnsFilterCategory
 import com.example.privacy.dns.DnsMode
 import com.example.privacy.dns.DnsProtocol
 import com.example.privacy.dns.DnsValidator
+import com.example.privacy.dns.LocalDnsFilterModule
+import com.example.privacy.dns.LocalDnsProxyServer
 import com.example.privacy.dns.PrivateDnsManager
+import com.example.privacy.dns.WebViewDnsProxyBridge
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
 import com.example.vendor.AndroidWebViewVendor
@@ -106,9 +111,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val vendor = AndroidWebViewVendor()
     val contentBlocker = ContentBlocker()
     val dnsManager = PrivateDnsManager()
+    val localDnsFilter = LocalDnsFilterModule()
     val adBlockEngine = AdBlockEngine()
+    val localDnsProxy = LocalDnsProxyServer(
+        dnsManager = dnsManager,
+        localFilter = localDnsFilter,
+        isWhitelisted = { host -> adBlockEngine.isSiteWhitelisted(host) }
+    )
+    val webViewDnsBridge = WebViewDnsProxyBridge(localDnsProxy)
     val subscriptionManager = FilterSubscriptionManager(application, repository, dnsManager, adBlockEngine)
-    private val downloadCoordinator = DownloadCoordinator(application, repository, viewModelScope)
+    private val downloadCoordinator = DownloadCoordinator(application, repository, viewModelScope, dnsManager)
     private val pendingStatsFlushCount = AtomicInteger(0)
     @Volatile
     private var autoRefreshChecked = false
@@ -167,12 +179,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.dnsConfig.collect { cfg ->
                 dnsManager.updateConfig(cfg)
+                localDnsFilter.updateConfig(cfg)
+                webViewDnsBridge.applyForConfig(cfg)
                 _uiState.update { it.copy(dnsConfig = cfg) }
+                refreshDnsDiagnostics()
             }
         }
         viewModelScope.launch {
             dnsManager.status.collect { status ->
                 _uiState.update { it.copy(dnsStatus = status) }
+                refreshDnsDiagnostics()
+            }
+        }
+        viewModelScope.launch {
+            webViewDnsBridge.coverageState.collect {
+                refreshDnsDiagnostics()
             }
         }
         viewModelScope.launch {
@@ -1996,19 +2017,66 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isTestingDns = true, dnsTestResult = null) }
             val result = dnsManager.testConnection("example.com")
             _uiState.update { it.copy(isTestingDns = false, dnsTestResult = result) }
+            refreshDnsDiagnostics()
+        }
+    }
+
+    fun refreshDnsDiagnostics() {
+        val snapshot = dnsManager.buildDiagnostics(
+            webViewCoverage = webViewDnsBridge.currentCoverageState(),
+            proxyStats = localDnsProxy.snapshot(),
+            downloadManagerCovered = true,
+            filterUpdatesCovered = true
+        )
+        _uiState.update { it.copy(dnsDiagnostics = snapshot) }
+    }
+
+    fun toggleDnsFilterCategory(category: DnsFilterCategory, enabled: Boolean) {
+        updateDnsConfig { current ->
+            val next = if (enabled) current.dnsFilterCategories + category else current.dnsFilterCategories - category
+            current.copy(dnsFilterCategories = next)
+        }
+    }
+
+    fun addDnsCustomBlockedDomain(rawDomain: String) {
+        val check = DnsValidator.validateDomainEntry(rawDomain)
+        if (!check.isValid) {
+            showStatus(check.errorMessage ?: "Invalid domain")
+            return
+        }
+        val clean = rawDomain.trim().lowercase()
+            .removePrefix("https://").removePrefix("http://")
+            .substringBefore('/').removePrefix("www.")
+        updateDnsConfig { current ->
+            current.copy(
+                dnsCustomBlockedDomains = current.dnsCustomBlockedDomains + clean,
+                dnsFilterCategories = current.dnsFilterCategories + DnsFilterCategory.CUSTOM_DOMAINS
+            )
+        }
+        showStatus("Added DNS block: $clean")
+    }
+
+    fun removeDnsCustomBlockedDomain(domain: String) {
+        updateDnsConfig { current ->
+            current.copy(dnsCustomBlockedDomains = current.dnsCustomBlockedDomains - domain)
         }
     }
 
     fun clearDnsCache() {
         dnsManager.clearCache()
+        refreshDnsDiagnostics()
         showStatus("DNS cache cleared")
     }
 
     fun resetDnsConfig() {
         dnsManager.clearCache()
+        localDnsFilter.resetCounters()
+        localDnsProxy.resetCounters()
+        webViewDnsBridge.clear()
         viewModelScope.launch {
             repository.updateDnsConfig { DnsConfig() }
             _uiState.update { it.copy(dnsTestResult = null) }
+            refreshDnsDiagnostics()
             showStatus("Private DNS reset to defaults")
         }
     }
@@ -2429,6 +2497,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        webViewDnsBridge.clear()
         tts?.shutdown()
         webViews.values.forEach { vendor.destroyView(it) }
         webViews.clear()
