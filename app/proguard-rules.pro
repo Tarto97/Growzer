@@ -15,6 +15,9 @@
 -keepclassmembers class com.example.viewmodel.BrowserViewModel$GrowzerAdGuardBridge {
     public *;
 }
+-keepclassmembers class com.example.viewmodel.BrowserViewModel$GrowzerVideoPipBridge {
+    public *;
+}
 
 # Keep Moshi / Room generated metadata safe under shrinking
 -keepclassmembers class com.squareup.moshi.** { *; }

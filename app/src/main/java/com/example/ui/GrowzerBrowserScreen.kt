@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.app.Activity
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -57,8 +60,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.core.ActiveSheet
 import com.example.core.AddressBarPosition
 import com.example.core.NavLayoutStyle
@@ -109,9 +115,11 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun GrowzerBrowserScreen(
-    viewModel: BrowserViewModel
+    viewModel: BrowserViewModel,
+    onEnterPipRequest: () -> Boolean = { false }
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val customVideoView by viewModel.customVideoView.collectAsStateWithLifecycle()
     val colors = GrowzerThemeTokens.colors
     val context = LocalContext.current
     val activity = context as Activity
@@ -169,9 +177,56 @@ fun GrowzerBrowserScreen(
         }
     }
 
-    // Proper Back Navigation across overlays, context menu, menus, fullscreen, find-in-page, and WebView history
+    // True Picture-in-Picture presentation: show only video / WebView with zero browser chrome
+    if (state.pipState.isInPipMode) {
+        val pipTab = state.tabs.firstOrNull { it.id == state.pipState.tabId } ?: activeTab
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .testTag("pip_presentation_root")
+        ) {
+            val videoView = customVideoView
+            if (videoView != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    update = { container ->
+                        val current = if (container.childCount > 0) container.getChildAt(0) else null
+                        if (current !== videoView) {
+                            container.removeAllViews()
+                            (videoView.parent as? ViewGroup)?.removeView(videoView)
+                            container.addView(
+                                videoView,
+                                FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (pipTab != null && !pipTab.isHome) {
+                WebViewContainer(
+                    tab = pipTab,
+                    viewModel = viewModel
+                )
+            }
+        }
+        return
+    }
+
+    // Proper Back Navigation across overlays, context menu, menus, fullscreen video, find-in-page, and WebView history
     BackHandler(enabled = true) {
         when {
+            customVideoView != null -> viewModel.exitCustomVideoFullscreen()
             state.pendingUserscriptInstall != null -> viewModel.cancelUserscriptInstall()
             state.elementInspectionCandidate != null -> viewModel.cancelElementInspection()
             state.elementInfoDialog != null -> viewModel.dismissElementInfo()
@@ -314,8 +369,50 @@ fun GrowzerBrowserScreen(
                     )
                 }
 
+                // Contextual, dismissible PiP action chip when a compatible HTML5 video is actively playing
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = customVideoView == null &&
+                        state.pipState.shouldShowFloatingChip &&
+                        activeTab != null &&
+                        !activeTab.isHome &&
+                        state.pipState.tabId == activeTab.id &&
+                        state.activeSheet == ActiveSheet.NONE &&
+                        !state.isFloatingMenuOpen,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 12.dp, end = 12.dp)
+                ) {
+                    Surface(
+                        color = colors.surface.copy(alpha = 0.92f),
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("video_pip_action_chip")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { onEnterPipRequest() }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PictureInPictureAlt,
+                                    contentDescription = stringResource(R.string.cd_enter_pip),
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("PiP", color = colors.accent)
+                            }
+                            IconButton(onClick = { viewModel.dismissPipChipForCurrentTab() }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.cd_dismiss_pip),
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Exit Full Screen Floating Chip
-                if (state.isFullScreen) {
+                if (state.isFullScreen && customVideoView == null) {
                     Surface(
                         color = colors.surface.copy(alpha = 0.88f),
                         shape = RoundedCornerShape(20.dp),
@@ -405,6 +502,10 @@ fun GrowzerBrowserScreen(
                             onSelectTab = { viewModel.selectTab(it) },
                             onCloseTab = { viewModel.closeTab(it) },
                             onDuplicateTab = { viewModel.duplicateTab(it) },
+                            onReorderTab = { isPriv, from, to -> viewModel.reorderTab(isPriv, from, to) },
+                            onMoveTabToStart = { viewModel.moveTabToBeginning(it) },
+                            onMoveTabToEnd = { viewModel.moveTabToEnd(it) },
+                            onOpenUrlInOtherMode = { viewModel.openUrlInOtherMode(it) },
                             onNewTab = { priv -> viewModel.createNewTab(isPrivate = priv) },
                             onRestoreClosed = { viewModel.restoreLastClosedTab() },
                             onCloseAllPrivate = { viewModel.closeAllPrivateTabs() },
@@ -880,6 +981,75 @@ fun GrowzerBrowserScreen(
                 onConfirm = { approved -> viewModel.confirmUserscriptInstall(approved) },
                 onDismiss = { viewModel.cancelUserscriptInstall() }
             )
+        }
+
+        // WebView HTML5 Fullscreen Custom Video Overlay with native PiP toolbar
+        customVideoView?.let { videoView ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .testTag("fullscreen_video_overlay")
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    update = { container ->
+                        val current = if (container.childCount > 0) container.getChildAt(0) else null
+                        if (current !== videoView) {
+                            container.removeAllViews()
+                            (videoView.parent as? ViewGroup)?.removeView(videoView)
+                            container.addView(
+                                videoView,
+                                FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+                Surface(
+                    color = Color.Black.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.pipState.isSupportedOnDevice) {
+                            IconButton(
+                                onClick = { onEnterPipRequest() },
+                                modifier = Modifier.testTag("fullscreen_video_pip_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PictureInPictureAlt,
+                                    contentDescription = stringResource(R.string.cd_enter_pip),
+                                    tint = colors.accent
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { viewModel.exitCustomVideoFullscreen() },
+                            modifier = Modifier.testTag("fullscreen_video_exit_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FullscreenExit,
+                                contentDescription = stringResource(R.string.cd_exit_video_fullscreen),
+                                tint = Color.White
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         SnackbarHost(

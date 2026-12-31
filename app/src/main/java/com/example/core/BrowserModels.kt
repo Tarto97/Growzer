@@ -29,6 +29,7 @@ import com.example.userscripts.UserscriptMenuCommand
 import com.example.userscripts.UserscriptRecord
 import com.example.userscripts.UserscriptSettings
 import com.example.vendor.RuntimeEnvironmentReport
+import com.example.video.PipVideoState
 import java.util.UUID
 
 const val GROWZER_HOME_URL = "growzer://home"
@@ -79,6 +80,8 @@ data class BrowserTab(
     val zoomPercent: Int = 100,
     val customUserAgent: String? = null,
     val isSslError: Boolean = false,
+    val hasActiveVideo: Boolean = false,
+    val isPlayingVideo: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val isHome: Boolean get() = url == GROWZER_HOME_URL || url.isBlank()
@@ -280,7 +283,8 @@ data class BrowserUiState(
     val userscriptSettings: UserscriptSettings = UserscriptSettings(),
     val userscriptMenuCommands: List<UserscriptMenuCommand> = emptyList(),
     val pendingUserscriptInstall: PendingUserscriptInstall? = null,
-    val isCheckingScriptUpdates: Boolean = false
+    val isCheckingScriptUpdates: Boolean = false,
+    val pipState: PipVideoState = PipVideoState()
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()

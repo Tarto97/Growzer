@@ -18,6 +18,7 @@ import android.print.PrintAttributes
 import android.print.PrintManager
 import android.speech.tts.TextToSpeech
 import android.view.MotionEvent
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
@@ -52,6 +53,7 @@ import com.example.core.OrientationMode
 import com.example.core.PageResourceInfo
 import com.example.core.SearchEngine
 import com.example.core.SslPromptState
+import com.example.core.TabOrganization
 import com.example.core.UrlUtils
 import com.example.core.UserAgentPreset
 import com.example.data.AdBlockRuleEntity
@@ -112,6 +114,8 @@ import com.example.userscripts.UserscriptStorageStore
 import com.example.userscripts.UserscriptUpdateManager
 import com.example.vendor.AndroidWebViewVendor
 import com.example.vendor.GrowzerRuntimeManager
+import com.example.video.VideoPipScriptBuilder
+import com.example.video.VideoPipTokenGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -204,6 +208,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val pendingSslHandlers = ConcurrentHashMap<String, SslErrorHandler>()
     private val lastTouchCoords = ConcurrentHashMap<String, FloatArray>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pipTokenGuard = VideoPipTokenGuard()
+    private val _customVideoView = MutableStateFlow<View?>(null)
+    val customVideoView: StateFlow<View?> = _customVideoView.asStateFlow()
+    private var customVideoCallback: WebChromeClient.CustomViewCallback? = null
+    private var customVideoTabId: String? = null
     @Volatile
     private var lastBackgroundTabUrl: String? = null
     @Volatile
@@ -447,6 +456,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         wv.addJavascriptInterface(
             GrowzerAdGuardBridge(tab.id, wv),
             InPageProtectionScriptBuilder.BRIDGE_NAME
+        )
+        wv.addJavascriptInterface(
+            GrowzerVideoPipBridge(tab.id),
+            VideoPipScriptBuilder.BRIDGE_NAME
         )
         wv.webViewClient = createWebViewClient(tab.id)
         wv.webChromeClient = createWebChromeClient(tab.id)
@@ -879,6 +892,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (view != null && _uiState.value.settings.javaScriptEnabled) {
                     userscriptEngine.injectForStage(view, tabId, safeUrl, UserscriptRunAt.DOCUMENT_START)
                 }
+                // Reset video indicator when navigating a tab to a fresh document
+                updateTab(tabId) { it.copy(hasActiveVideo = false, isPlayingVideo = false) }
+                if (_uiState.value.pipState.tabId == tabId && !_uiState.value.pipState.isInPipMode) {
+                    _uiState.update { state ->
+                        state.copy(
+                            pipState = state.pipState.copy(
+                                tabId = "",
+                                hasActiveVideo = false,
+                                isPlaying = false,
+                                isCustomFullscreen = false,
+                                isCrossOriginUnobservable = false,
+                                isChipDismissedForTab = false
+                            )
+                        )
+                    }
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -926,6 +955,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         profile = popupEngine.profileForHost(host)
                     )
                     vendor.executeScript(view, agentJs)
+                }
+                // Inject event-driven HTML5 video observer for native PiP detection
+                if (view != null && _uiState.value.settings.javaScriptEnabled) {
+                    vendor.executeScript(view, VideoPipScriptBuilder.buildObserverScript(pipTokenGuard.token()))
                 }
                 // Inject matching userscripts (document-end & document-idle)
                 if (view != null && _uiState.value.settings.javaScriptEnabled) {
@@ -1035,6 +1068,35 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     closeTab(tabToClose.id)
                 }
             }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                val safeView = view ?: return
+                mainHandler.post {
+                    if (_customVideoView.value != null) {
+                        // Prevent duplicate fullscreen views
+                        runCatching { callback?.onCustomViewHidden() }
+                        return@post
+                    }
+                    customVideoCallback = callback
+                    customVideoTabId = tabId
+                    _customVideoView.value = safeView
+                    _uiState.update { state ->
+                        state.copy(
+                            pipState = state.pipState.copy(
+                                tabId = tabId,
+                                hasActiveVideo = true,
+                                isPlaying = true,
+                                isCustomFullscreen = true
+                            )
+                        )
+                    }
+                    updateTab(tabId) { it.copy(hasActiveVideo = true, isPlayingVideo = true) }
+                }
+            }
+
+            override fun onHideCustomView() {
+                mainHandler.post { exitCustomVideoFullscreenInternal(invokeCallback = true) }
+            }
         }
     }
 
@@ -1143,9 +1205,67 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         persistTabs()
     }
 
+    fun reorderTab(isPrivateMode: Boolean, fromIndexInMode: Int, toIndexInMode: Int) {
+        val current = _uiState.value.tabs
+        val reordered = TabOrganization.reorderTabsWithinMode(
+            allTabs = current,
+            isPrivateMode = isPrivateMode,
+            fromIndexInMode = fromIndexInMode,
+            toIndexInMode = toIndexInMode
+        )
+        if (reordered === current) return
+        _uiState.update { it.copy(tabs = reordered) }
+        persistTabs()
+    }
+
+    fun moveTabToBeginning(tabId: String) {
+        val current = _uiState.value.tabs
+        val moved = TabOrganization.moveTabToEdge(current, tabId, toStart = true)
+        if (moved === current) return
+        _uiState.update { it.copy(tabs = moved) }
+        persistTabs()
+    }
+
+    fun moveTabToEnd(tabId: String) {
+        val current = _uiState.value.tabs
+        val moved = TabOrganization.moveTabToEdge(current, tabId, toStart = false)
+        if (moved === current) return
+        _uiState.update { it.copy(tabs = moved) }
+        persistTabs()
+    }
+
+    /**
+     * Opens ONLY the destination URL in a fresh, isolated tab of the opposite browsing mode.
+     * Never transfers cookies, storage, authentication tokens, or private session data.
+     */
+    fun openUrlInOtherMode(sourceTab: BrowserTab) {
+        val targetPrivate = !sourceTab.isPrivate
+        val isolated = TabOrganization.createIsolatedCrossModeTab(sourceTab, targetPrivate)
+        _uiState.update {
+            it.copy(
+                tabs = it.tabs + isolated,
+                activeTabId = isolated.id,
+                activeSheet = ActiveSheet.NONE,
+                sheetBackStack = emptyList(),
+                isFloatingMenuOpen = false
+            )
+        }
+        persistTabs()
+        showStatus(
+            if (targetPrivate) "Opened URL in new Incognito tab (isolated session)"
+            else "Opened URL in new Standard tab (fresh session)"
+        )
+    }
+
     fun closeTab(tabId: String) {
         val state = _uiState.value
         val tabToClose = state.tabs.firstOrNull { it.id == tabId } ?: return
+        if (customVideoTabId == tabId) {
+            exitCustomVideoFullscreenInternal(invokeCallback = true)
+        }
+        if (state.pipState.tabId == tabId) {
+            clearPipVideoState()
+        }
         webViews.remove(tabId)?.let { vendor.destroyView(it) }
         userscriptEngine.removeTab(tabId)
         popupEngine.clearTab(tabId)
@@ -1153,7 +1273,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         val remaining = state.tabs.filterNot { it.id == tabId }
         val nextClosed = if (!tabToClose.isPrivate) {
-            (listOf(tabToClose) + state.closedTabsStack).take(15)
+            (listOf(tabToClose.copy(hasActiveVideo = false, isPlayingVideo = false)) + state.closedTabsStack).take(15)
         } else {
             // Wipe cookies/cache when last private tab closes
             if (remaining.none { it.isPrivate }) {
@@ -1204,7 +1324,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun closeAllPrivateTabs() {
         val state = _uiState.value
         state.tabs.filter { it.isPrivate }.forEach { tab ->
+            if (customVideoTabId == tab.id) {
+                exitCustomVideoFullscreenInternal(invokeCallback = true)
+            }
+            if (_uiState.value.pipState.tabId == tab.id) {
+                clearPipVideoState()
+            }
             webViews.remove(tab.id)?.let { vendor.destroyView(it) }
+            userscriptEngine.removeTab(tab.id)
+            popupEngine.clearTab(tab.id)
         }
         vendor.clearCookies()
         val remaining = state.tabs.filterNot { it.isPrivate }
@@ -3363,8 +3491,113 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) { userscriptStore.saveScripts(list) }
     }
 
+    // ---------------- Native Picture-in-Picture & Fullscreen Video ----------------
+
+    fun setPipSupported(supported: Boolean) {
+        _uiState.update { it.copy(pipState = it.pipState.copy(isSupportedOnDevice = supported)) }
+    }
+
+    fun onPictureInPictureModeChanged(inPipMode: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                isFloatingMenuOpen = if (inPipMode) false else state.isFloatingMenuOpen,
+                activeSheet = if (inPipMode) ActiveSheet.NONE else state.activeSheet,
+                pipState = state.pipState.copy(isInPipMode = inPipMode)
+            )
+        }
+    }
+
+    fun dismissPipChipForCurrentTab() {
+        _uiState.update { it.copy(pipState = it.pipState.copy(isChipDismissedForTab = true)) }
+    }
+
+    fun exitCustomVideoFullscreen() {
+        exitCustomVideoFullscreenInternal(invokeCallback = true)
+    }
+
+    private fun exitCustomVideoFullscreenInternal(invokeCallback: Boolean) {
+        val cb = customVideoCallback
+        val prevTabId = customVideoTabId
+        customVideoCallback = null
+        customVideoTabId = null
+        _customVideoView.value = null
+        if (invokeCallback) {
+            runCatching { cb?.onCustomViewHidden() }
+        }
+        _uiState.update { state ->
+            if (state.pipState.tabId == prevTabId || prevTabId == null) {
+                state.copy(
+                    pipState = state.pipState.copy(isCustomFullscreen = false)
+                )
+            } else {
+                state
+            }
+        }
+    }
+
+    private fun clearPipVideoState() {
+        _uiState.update { state ->
+            state.copy(
+                pipState = state.pipState.copy(
+                    tabId = "",
+                    hasActiveVideo = false,
+                    isPlaying = false,
+                    isCustomFullscreen = false,
+                    isCrossOriginUnobservable = false,
+                    isChipDismissedForTab = false
+                )
+            )
+        }
+    }
+
+    private inner class GrowzerVideoPipBridge(
+        private val tabId: String
+    ) {
+        @JavascriptInterface
+        fun reportVideoState(
+            token: String,
+            hasVideo: Boolean,
+            isPlaying: Boolean,
+            videoWidth: Int,
+            videoHeight: Int,
+            isCrossOrigin: Boolean
+        ) {
+            if (!pipTokenGuard.isValid(token)) return
+            val safeW = if (videoWidth in 1..7680) videoWidth else 16
+            val safeH = if (videoHeight in 1..7680) videoHeight else 9
+            mainHandler.post {
+                updateTab(tabId) { it.copy(hasActiveVideo = hasVideo, isPlayingVideo = isPlaying) }
+                _uiState.update { state ->
+                    val current = state.pipState
+                    // Don't overwrite an active PiP or custom fullscreen video session from an inactive background tab
+                    val isOtherTabLocked = (current.isInPipMode || current.isCustomFullscreen) &&
+                        current.tabId.isNotBlank() && current.tabId != tabId
+                    if (isOtherTabLocked) {
+                        state
+                    } else if (state.activeTabId == tabId || current.tabId == tabId) {
+                        val shouldResetDismiss = current.tabId != tabId || (!hasVideo && current.hasActiveVideo)
+                        state.copy(
+                            pipState = current.copy(
+                                tabId = if (hasVideo || current.isCustomFullscreen) tabId else if (current.tabId == tabId) "" else current.tabId,
+                                hasActiveVideo = hasVideo || (current.isCustomFullscreen && current.tabId == tabId),
+                                isPlaying = isPlaying,
+                                videoWidth = if (hasVideo && videoWidth > 0 && videoHeight > 0) safeW else current.videoWidth,
+                                videoHeight = if (hasVideo && videoWidth > 0 && videoHeight > 0) safeH else current.videoHeight,
+                                isCrossOriginUnobservable = isCrossOrigin,
+                                isChipDismissedForTab = if (shouldResetDismiss) false else current.isChipDismissedForTab
+                            )
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        exitCustomVideoFullscreenInternal(invokeCallback = true)
         webViewDnsBridge.clear()
         tts?.shutdown()
         webViews.values.forEach { vendor.destroyView(it) }
