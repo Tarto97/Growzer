@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAtUtc": "2026-12-30T14:43:52Z",
+  "generatedAtUtc": "2026-12-31T10:39:45Z",
   "app": {
     "name": "Growzer",
     "description": "Lightweight native-powered mobile browser with floating 3-page action menu, tabs, ad blocking, and SQLite storage. Grow Together.",
@@ -54,7 +54,85 @@
       "present": false
     }
   },
-  "testSummary": null,
+  "testSummary": {
+    "total": 78,
+    "passed": 78,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "suites": [
+      {
+        "name": "com.example.AuditRegressionTest",
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "com.example.ControlDAndProxyTest",
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "com.example.ExampleRobolectricTest",
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "com.example.ExampleUnitTest",
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "com.example.GrowzerFeaturesTest",
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "com.example.PrivacyAndAdBlockTest",
+        "tests": 13,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "com.example.SmartTabClosingTest",
+        "tests": 17,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "com.example.TabManagerAndPipTest",
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "com.example.UniversalAdProtectionTest",
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      {
+        "name": "com.example.UxEnhancementsTest",
+        "tests": 12,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    ]
+  },
   "patches": [
     {
       "id": "patch-ad-popup-engine",
@@ -97,6 +175,210 @@
       "title": "Hardened APK Signing, Signed Release AAB & Patch Catalog",
       "summary": "Automated APK v1/v2/v3 signature verification (apksigner), signed Android App Bundle (.aab) generation and jarsigner verification, SHA-256 checksums, certificate fingerprint reporting, ProGuard @JavascriptInterface keep rules, and automated release patch catalog.",
       "severity": "infrastructure"
+    },
+    {
+      "id": "patch-smart-tab-closing",
+      "category": "tab-management",
+      "title": "Smart Tab Closing, Parent-Tab Back Navigation & Session Stability",
+      "summary": "Automatic next/previous tab selection when closing the active tab while preserving Tab Manager order and browsing mode (Standard vs Incognito), parent-tab back navigation instead of prematurely returning to the Dashboard/Homepage, runtime release on tab close/home, and serialized Room session persistence.",
+      "severity": "bugfix"
+    },
+    {
+      "id": "patch-native-video-pip",
+      "category": "media-pip",
+      "title": "Native Video-Focused Picture-in-Picture Isolation",
+      "summary": "Non-reparenting CSS pure-video isolation inside Android PiP (excluding browser chrome, YouTube navigation, and page clutter), aspect-ratio-matched sourceRectHint, RemoteAction Play/Pause controls (RECEIVER_NOT_EXPORTED), singleTop activity launch mode, YouTube SPA navigation observer, cross-origin/DRM protection flags, and close-vs-expand exit pause handling.",
+      "severity": "bugfix"
+    },
+    {
+      "id": "patch-functional-audit-reliability",
+      "category": "reliability-audit",
+      "title": "Comprehensive Functional Audit & Targeted Reliability Fixes",
+      "summary": "Added NetworkErrorClassifier (distinguishing ERR_CONNECTION_CLOSED from DNS, proxy, TLS, reset, timeout, and HTTP errors), NetworkRequestStatus filtering with onReceivedError/onReceivedHttpError/redirect logging, LocalDnsProxyServer sinkhole 403 classification (upstreamFilterBlocks), bounded relay worker pool with 120s tunnel timeout, clearProxyOverride callback shutdown, PrivateDnsManager stale-error clearing and authoritative NXDOMAIN handling, unified AdBlockEngine/PrivacyDashboard metrics, live Resource Inspector/View Source wiring, QrScannerSheet camera unbind and YUV stride fix, DOCUMENT_IDLE URL guard, active-tab userscript menu command scoping, same-mode onCloseWindow, and privacyStats flush on ViewModel clear.",
+      "severity": "major"
     }
-  ]
+  ],
+  "auditReport": {
+    "reportVersion": 1,
+    "auditDateUtc": "2026-12-31T10:39:25Z",
+    "verificationScope": "Static source-code architecture audit plus local JVM and Robolectric unit tests. No physical Android device, emulator, or ADB session was available in the build environment.",
+    "buildVerification": {
+      "command": "./gradlew assembleDebug :app:testDebugUnitTest",
+      "status": "PASSED",
+      "testsPassed": 78,
+      "testsTotal": 78,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "deviceTesting": "Not performed (no emulator/ADB available)"
+    },
+    "categories": {
+      "fullyFunctional": [
+        {
+          "area": "Tab Manager, Smart Closing & Reordering",
+          "status": "fully_functional",
+          "verification": "Unit tested (SmartTabClosingTest, TabManagerAndPipTest)",
+          "notes": "Order-preserving next/previous fallback on close, separate Standard/Incognito pools, parent-tab back navigation, and serialized Room session persistence."
+        },
+        {
+          "area": "Network Error Classification & Request Log Model",
+          "status": "fully_functional",
+          "verification": "Unit tested (AuditRegressionTest)",
+          "notes": "NetworkErrorClassifier separates CONNECTION_CLOSED, DNS_FAILURE, PROXY_FAILURE, TLS_FAILURE, CONNECTION_RESET, TIMEOUT, and SERVER_REJECTION (HTTP 407/502/504 vs 4xx/5xx); NetworkLogSheet filters by status chip with HTTP codes and DNS metadata."
+        },
+        {
+          "area": "Homepage, Layout & Settings Persistence",
+          "status": "fully_functional",
+          "verification": "Unit tested (UxEnhancementsTest, GrowzerFeaturesTest)",
+          "notes": "Grid/list shortcuts, columns, icon sizing, wallpapers, themes, search engines, and top/bottom address bar placement backed by Room/DataStore."
+        },
+        {
+          "area": "Universal Ad/Popup Protection & Marked Advertisements",
+          "status": "fully_functional",
+          "verification": "Unit tested (UniversalAdProtectionTest)",
+          "notes": "Automatic, Manual, and Smart modes coordinate popup/redirect guards, in-page overlay rules, Restore Hidden Elements, and domain-scoped marked ad rules."
+        }
+      ],
+      "partiallyFunctional": [
+        {
+          "area": "Private DNS & Local Loopback Proxy",
+          "status": "partially_functional",
+          "verification": "Unit tested (ControlDAndProxyTest, AuditRegressionTest); live network unverified",
+          "notes": "DoH/DoT resolution, sinkhole 403 classification, bounded relay pool, and safe clearProxyOverride shutdown are implemented; DoT connection pooling and Happy-Eyeballs IPv4/IPv6 racing are not yet implemented."
+        },
+        {
+          "area": "Ad Blocking Engine & Privacy Dashboard",
+          "status": "partially_functional",
+          "verification": "Unit tested (PrivacyAndAdBlockTest)",
+          "notes": "Single-source-of-truth metrics now read AdBlockEngine rule counts, observed request totals, and local/upstream DNS filter blocks; subject to Android WebView shouldInterceptRequest coverage limitations."
+        },
+        {
+          "area": "Browser Core & Incognito Isolation",
+          "status": "partially_functional",
+          "verification": "Source audited",
+          "notes": "Separate tab pools and session exclusion are in place, but Android WebView shares a process-wide CookieManager rather than per-tab cookie jars."
+        }
+      ],
+      "uiImplementedUnverified": [
+        {
+          "area": "Resource Inspector & View Source",
+          "status": "ui_implemented_unverified",
+          "verification": "Source fixed and compiled; runtime WebView unverified",
+          "notes": "Tools menu entries now invoke live page inspection and source loading with toast feedback when no active WebView exists."
+        },
+        {
+          "area": "QR Code Scanner",
+          "status": "ui_implemented_unverified",
+          "verification": "Source fixed and compiled; live camera unverified",
+          "notes": "QrScannerSheet now unbinds ProcessCameraProvider on dispose, surfaces camera error UI, and accounts for YUV rowStride/pixelStride padding in ZXing analysis."
+        }
+      ],
+      "fixedDefects": [
+        {
+          "id": "AUDIT-FIX-01",
+          "area": "Tools -> Resource Inspector & View Source",
+          "files": [
+            "app/src/main/java/com/example/viewmodel/BrowserViewModel.kt"
+          ],
+          "resolution": "Wired openSheet() to trigger inspectPageResources()/loadPageSource() with absent-WebView feedback."
+        },
+        {
+          "id": "AUDIT-FIX-02",
+          "area": "WebViewDnsProxyBridge Shutdown Race",
+          "files": [
+            "app/src/main/java/com/example/privacy/dns/WebViewDnsProxyBridge.kt"
+          ],
+          "resolution": "Deferred proxyServer.stop() into ProxyController.clearProxyOverride completion callback (sync fallback on failure) to avoid net::ERR_CONNECTION_CLOSED."
+        },
+        {
+          "id": "AUDIT-FIX-03",
+          "area": "Upstream DNS Sinkhole Misclassification & Relay Threads",
+          "files": [
+            "app/src/main/java/com/example/privacy/dns/LocalDnsProxyServer.kt",
+            "app/src/main/java/com/example/privacy/dns/DnsModels.kt",
+            "app/src/main/java/com/example/privacy/dns/PrivateDnsManager.kt"
+          ],
+          "resolution": "Classified 0.0.0.0/:: sinkholes as HTTP 403 upstreamFilterBlocks (not 502 dnsFailures), replaced unbounded Thread spawning with a bounded relay pool, enabled tcpNoDelay, tuned timeouts (4s connect / 25s client / 120s tunnel), cleared stale errors on endpoint change, and stopped falling back to system DNS on authoritative NXDOMAIN."
+        },
+        {
+          "id": "AUDIT-FIX-04",
+          "area": "Dead ContentBlocker Counters & Dashboard Consistency",
+          "files": [
+            "app/src/main/java/com/example/ui/GrowzerBrowserScreen.kt",
+            "app/src/main/java/com/example/ui/sheets/PrivacyDashboardSheet.kt",
+            "app/src/main/java/com/example/ui/sheets/DnsDiagnosticsSheet.kt",
+            "app/src/main/java/com/example/viewmodel/BrowserViewModel.kt"
+          ],
+          "resolution": "Replaced dead ContentBlocker rule/session counts in ToolsHubSheet with AdBlockEngine and privacyStats.totalBlocked; added totalRequestsObserved and local/upstream DNS block metrics; flushed pending privacyStats onCleared()."
+        },
+        {
+          "id": "AUDIT-FIX-05",
+          "area": "Network Error & Redirect Visibility",
+          "files": [
+            "app/src/main/java/com/example/core/BrowserModels.kt",
+            "app/src/main/java/com/example/ui/sheets/DeveloperToolsSheets.kt",
+            "app/src/main/java/com/example/viewmodel/BrowserViewModel.kt"
+          ],
+          "resolution": "Added onReceivedError, onReceivedHttpError, and redirect logging without counting errors as blocked ads; added scrollable status filter chips, HTTP codes, and DNS info to NetworkLogSheet."
+        },
+        {
+          "id": "AUDIT-FIX-06",
+          "area": "Tab/Userscript Lifecycle Races",
+          "files": [
+            "app/src/main/java/com/example/viewmodel/BrowserViewModel.kt"
+          ],
+          "resolution": "Scoped userscriptMenuCommands clearing to activeTabId, guarded DOCUMENT_IDLE injection against fast navigation (liveWv.url == safeUrl), fixed main-frame pageHost evaluation, and enforced same-mode checks in onCloseWindow."
+        },
+        {
+          "id": "AUDIT-FIX-07",
+          "area": "QR Scanner Lifecycle & YUV Stride Handling",
+          "files": [
+            "app/src/main/java/com/example/ui/sheets/QrScannerSheet.kt"
+          ],
+          "resolution": "Unbound CameraX provider in DisposableEffect.onDispose, added Camera Unavailable error state, and fixed YUV rowStride/pixelStride buffer extraction."
+        }
+      ],
+      "notImplemented": [
+        "DoT persistent TLS connection pooling.",
+        "Happy-Eyeballs IPv4/IPv6 dual-stack connection racing.",
+        "Punycode/IDN domain normalization in DnsWireCodec.",
+        "Per-tab isolated WebView cookie jars (Android WebView limitation).",
+        "Plain-HTTP chunked request body forwarding in LocalDnsProxyServer."
+      ],
+      "unableToVerify": [
+        "Live WebView rendering across real HTTPS/TLS websites and complex SPAs.",
+        "On-device YouTube PiP visual isolation, RemoteAction controls, gesture auto-enter, and DRM SurfaceView behavior.",
+        "Live CameraX + ZXing QR code capture on physical hardware.",
+        "Cold-boot session and custom wallpaper restoration across process death.",
+        "Real-network DoH/DoT upstream resolution and Control D profile enforcement."
+      ]
+    },
+    "roadmap": [
+      {
+        "priority": "P1",
+        "title": "On-Device QA Verification Pass",
+        "details": "Validate YouTube PiP isolation/RemoteActions, CameraX QR scanning, cold-boot session restore, and live DoH/DoT browsing on a physical Android device or emulator."
+      },
+      {
+        "priority": "P2",
+        "title": "Proxy-to-NetworkLog Failure Correlation",
+        "details": "Attach exact LocalDnsProxyServer failure reason/timing records directly to matching NetworkLogEntry rows."
+      },
+      {
+        "priority": "P3",
+        "title": "DoT Connection Reuse & Happy-Eyeballs Racing",
+        "details": "Reduce TLS handshake latency and improve dual-stack IPv4/IPv6 reliability for Private DNS."
+      },
+      {
+        "priority": "P4",
+        "title": "Batched shouldInterceptRequest UI Emissions",
+        "details": "Debounce high-frequency network log and request counter state updates on ad-heavy pages to reduce Compose recomposition overhead."
+      },
+      {
+        "priority": "P5",
+        "title": "Codebase Cleanup & Deprecation Updates",
+        "details": "Remove unused legacy ContentBlocker.kt, add IDN/punycode handling in DnsWireCodec, and migrate deprecated LocalClipboardManager, LocalLifecycleOwner, and outlined Material icon references."
+      }
+    ]
+  }
 }

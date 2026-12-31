@@ -33,6 +33,7 @@ class LocalDnsProxyServer(
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var workers = Executors.newFixedThreadPool(MAX_WORKERS)
+    private var relayWorkers = Executors.newFixedThreadPool(MAX_WORKERS)
 
     @Volatile
     var boundPort: Int = 0
@@ -45,6 +46,7 @@ class LocalDnsProxyServer(
     private val connectTunnels = AtomicLong(0L)
     private val dnsFailures = AtomicLong(0L)
     private val localFilterBlocks = AtomicLong(0L)
+    private val upstreamFilterBlocks = AtomicLong(0L)
     private val rejectedLoopback = AtomicLong(0L)
 
     fun start(): Result<Int> {
@@ -60,6 +62,9 @@ class LocalDnsProxyServer(
             running.set(true)
             if (workers.isShutdown) {
                 workers = Executors.newFixedThreadPool(MAX_WORKERS)
+            }
+            if (relayWorkers.isShutdown) {
+                relayWorkers = Executors.newFixedThreadPool(MAX_WORKERS)
             }
             val thread = Thread(::acceptLoop, "GrowzerDnsProxy-$boundPort").apply {
                 isDaemon = true
@@ -81,6 +86,7 @@ class LocalDnsProxyServer(
         acceptThread?.interrupt()
         acceptThread = null
         workers.shutdownNow()
+        relayWorkers.shutdownNow()
     }
 
     fun snapshot(): ProxyStatsSnapshot = ProxyStatsSnapshot(
@@ -90,6 +96,7 @@ class LocalDnsProxyServer(
         connectTunnels = connectTunnels.get(),
         dnsFailures = dnsFailures.get(),
         localFilterBlocks = localFilterBlocks.get(),
+        upstreamFilterBlocks = upstreamFilterBlocks.get(),
         rejectedLoopback = rejectedLoopback.get(),
         lastError = lastError
     )
@@ -99,6 +106,7 @@ class LocalDnsProxyServer(
         connectTunnels.set(0L)
         dnsFailures.set(0L)
         localFilterBlocks.set(0L)
+        upstreamFilterBlocks.set(0L)
         rejectedLoopback.set(0L)
     }
 
@@ -114,7 +122,12 @@ class LocalDnsProxyServer(
                     continue
                 }
                 client.soTimeout = CLIENT_TIMEOUT_MS
-                workers.execute { handleClient(client) }
+                runCatching { client.tcpNoDelay = true }
+                try {
+                    workers.execute { handleClient(client) }
+                } catch (_: Exception) {
+                    runCatching { client.close() }
+                }
             } catch (_: Exception) {
                 if (running.get()) {
                     break
@@ -202,17 +215,22 @@ class LocalDnsProxyServer(
             // Pure TCP bidirectional relay (end-to-end TLS stays untouched)
             remote.soTimeout = TUNNEL_TIMEOUT_MS
             clientSocket.soTimeout = TUNNEL_TIMEOUT_MS
+            runCatching { remote.tcpNoDelay = true }
             val upstreamIn = remote.getInputStream()
             val upstreamOut = remote.getOutputStream()
 
-            val toRemote = Thread {
-                relayStream(clientIn, upstreamOut)
-                runCatching { remote.shutdownOutput() }
-            }.apply { isDaemon = true; start() }
+            val toRemoteFuture = try {
+                relayWorkers.submit {
+                    relayStream(clientIn, upstreamOut)
+                    runCatching { remote.shutdownOutput() }
+                }
+            } catch (_: Exception) {
+                null
+            }
 
             relayStream(upstreamIn, clientOut)
             runCatching { clientSocket.shutdownOutput() }
-            runCatching { toRemote.join(1000L) }
+            runCatching { toRemoteFuture?.get(1000L, java.util.concurrent.TimeUnit.MILLISECONDS) }
         }
     }
 
@@ -307,7 +325,14 @@ class LocalDnsProxyServer(
 
     private fun resolveOrReject(host: String, clientOut: OutputStream): List<InetAddress>? {
         return try {
-            val addrs = dnsManager.lookup(host).filterNot { it.isLoopbackAddress || it.isAnyLocalAddress }
+            val raw = dnsManager.lookup(host)
+            val allSinkhole = raw.isNotEmpty() && raw.all { it.isAnyLocalAddress || it.isLoopbackAddress }
+            if (allSinkhole) {
+                upstreamFilterBlocks.incrementAndGet()
+                sendStatus(clientOut, "403 Forbidden", "Blocked by upstream Private DNS filter")
+                return null
+            }
+            val addrs = raw.filterNot { it.isLoopbackAddress || it.isAnyLocalAddress }
             if (addrs.isEmpty()) {
                 dnsFailures.incrementAndGet()
                 sendStatus(clientOut, "502 Bad Gateway", "DNS returned no routable addresses")
@@ -315,9 +340,11 @@ class LocalDnsProxyServer(
             } else {
                 addrs
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             dnsFailures.incrementAndGet()
-            sendStatus(clientOut, "502 Bad Gateway", "Growzer Private DNS resolution failed")
+            val isNxDomain = e.message?.contains("NXDOMAIN", ignoreCase = true) == true
+            val msg = if (isNxDomain) "Domain does not exist (NXDOMAIN)" else "Growzer Private DNS resolution failed"
+            sendStatus(clientOut, "502 Bad Gateway", msg)
             null
         }
     }
@@ -327,6 +354,7 @@ class LocalDnsProxyServer(
             val sock = Socket()
             try {
                 sock.connect(InetSocketAddress(addr, port), CONNECT_TIMEOUT_MS)
+                runCatching { sock.tcpNoDelay = true }
                 return sock
             } catch (_: Exception) {
                 runCatching { sock.close() }
@@ -443,8 +471,8 @@ class LocalDnsProxyServer(
         private const val MAX_WORKERS = 48
         private const val MAX_LINE_BYTES = 4096
         private const val MAX_HEADER_BYTES = 16 * 1024
-        private const val CONNECT_TIMEOUT_MS = 8_000
-        private const val CLIENT_TIMEOUT_MS = 20_000
-        private const val TUNNEL_TIMEOUT_MS = 60_000
+        private const val CONNECT_TIMEOUT_MS = 4_000
+        private const val CLIENT_TIMEOUT_MS = 25_000
+        private const val TUNNEL_TIMEOUT_MS = 120_000
     }
 }

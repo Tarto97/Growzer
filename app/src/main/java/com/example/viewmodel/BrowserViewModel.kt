@@ -24,6 +24,7 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -38,7 +39,6 @@ import com.example.R
 import com.example.core.ActiveSheet
 import com.example.core.BrowserTab
 import com.example.core.BrowserUiState
-import com.example.core.ContentBlocker
 import com.example.core.ContextMenuActionId
 import com.example.core.ContextMenuHelpers
 import com.example.core.ContextMenuTarget
@@ -49,7 +49,9 @@ import com.example.core.FindInPageState
 import com.example.core.GROWZER_HOME_URL
 import com.example.core.HomepageConfig
 import com.example.core.HomepageDefaults
+import com.example.core.NetworkErrorClassifier
 import com.example.core.NetworkLogEntry
+import com.example.core.NetworkRequestStatus
 import com.example.core.OrientationMode
 import com.example.core.PageResourceInfo
 import com.example.core.SearchEngine
@@ -115,6 +117,7 @@ import com.example.userscripts.UserscriptStorageStore
 import com.example.userscripts.UserscriptUpdateManager
 import com.example.vendor.AndroidWebViewVendor
 import com.example.vendor.GrowzerRuntimeManager
+import com.example.video.PipVideoRect
 import com.example.video.VideoPipScriptBuilder
 import com.example.video.VideoPipTokenGuard
 import kotlinx.coroutines.Dispatchers
@@ -140,7 +143,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val settingsStore = SettingsStore(application)
     val repository = GrowzerRepository(db, settingsStore)
     val vendor = AndroidWebViewVendor()
-    val contentBlocker = ContentBlocker()
     val dnsManager = PrivateDnsManager()
     val localDnsFilter = LocalDnsFilterModule()
     val adBlockEngine = AdBlockEngine()
@@ -386,7 +388,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             repository.adBlockRules.collect { rules ->
-                contentBlocker.updateCustomRules(rules)
                 adBlockEngine.updateCustomRules(rules)
                 _uiState.update {
                     it.copy(
@@ -445,10 +446,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (customVideoTabId == tabId) {
             exitCustomVideoFullscreenInternal(invokeCallback = true)
         }
+        val hadIsolation = _uiState.value.pipState.tabId == tabId && _uiState.value.pipState.isVideoIsolated
         if (_uiState.value.pipState.tabId == tabId) {
             clearPipVideoState()
         }
         webViews.remove(tabId)?.let { wv ->
+            if (hadIsolation) {
+                runCatching { wv.evaluateJavascript(VideoPipScriptBuilder.buildRestorePageScript(), null) }
+            }
             (wv.parent as? ViewGroup)?.removeView(wv)
             vendor.destroyView(wv)
         }
@@ -794,7 +799,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     return null
                 }
                 val tab = _uiState.value.tabs.firstOrNull { it.id == tabId }
-                val pageHost = UrlUtils.extractHost(tab?.url ?: reqUrl)
+                // For main-frame navigations, evaluate against the destination host rather than the previous page's host
+                val pageHost = if (request.isForMainFrame) {
+                    UrlUtils.extractHost(reqUrl)
+                } else {
+                    UrlUtils.extractHost(tab?.url ?: reqUrl)
+                }
                 val profileAllowsNetwork = popupEngine.profileForHost(pageHost)?.allowNetworkAds == true
                 val siteBlocking = !(tab?.blockingDisabledForSite ?: false) && !profileAllowsNetwork
                 val decision = adBlockEngine.evaluateRequest(
@@ -803,13 +813,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     blockingEnabledForTab = siteBlocking
                 )
                 val resType = inferResourceType(reqUrl, request.isForMainFrame)
+                val dnsCfg = _uiState.value.dnsConfig
+                val dnsInfoLabel = if (dnsCfg.enabled && dnsCfg.protocol != DnsProtocol.SYSTEM) {
+                    "${dnsCfg.protocol.shortLabel} (${_uiState.value.dnsStatus.state.label})"
+                } else {
+                    "System DNS"
+                }
                 val logEntry = NetworkLogEntry(
                     url = reqUrl,
                     host = UrlUtils.extractHost(reqUrl),
                     method = request.method ?: "GET",
                     resourceType = resType,
                     isBlocked = decision.shouldBlock,
-                    reason = decision.reason
+                    reason = decision.reason,
+                    status = if (decision.shouldBlock) NetworkRequestStatus.BLOCKED else NetworkRequestStatus.ALLOWED,
+                    dnsInfo = dnsInfoLabel
                 )
                 val snapshot = if (decision.shouldBlock) adBlockEngine.snapshotStats() else null
                 if (decision.shouldBlock) {
@@ -826,13 +844,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 _uiState.update { state ->
-                    val nextLog = (listOf(logEntry) + state.networkLog).take(120)
+                    val nextLog = (listOf(logEntry) + state.networkLog).take(150)
                     val nextTabs = if (decision.shouldBlock) {
                         state.tabs.map { if (it.id == tabId) it.copy(blockedCount = it.blockedCount + 1) else it }
                     } else state.tabs
                     state.copy(
                         networkLog = nextLog,
                         tabs = nextTabs,
+                        totalRequestsObserved = state.totalRequestsObserved + 1,
                         totalBlockedRequests = state.totalBlockedRequests + if (decision.shouldBlock) 1 else 0,
                         privacyStats = snapshot ?: state.privacyStats
                     )
@@ -869,6 +888,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             hasGesture = false
                         )
                         if (decision.action == PopupDecisionAction.BLOCK || decision.action == PopupDecisionAction.ASK_USER) {
+                            recordNetworkLogEvent(
+                                NetworkLogEntry(
+                                    url = url,
+                                    host = UrlUtils.extractHost(url),
+                                    method = "GET",
+                                    resourceType = "DOC",
+                                    isBlocked = decision.action == PopupDecisionAction.BLOCK,
+                                    reason = decision.reason,
+                                    status = if (decision.action == PopupDecisionAction.BLOCK) {
+                                        NetworkRequestStatus.BLOCKED
+                                    } else {
+                                        NetworkRequestStatus.REDIRECTED
+                                    }
+                                )
+                            )
                             val popupCfg = _uiState.value.popupConfig
                             if (popupCfg.notificationsEnabled && popupCfg.redirectNotifications) {
                                 _uiState.update {
@@ -888,6 +922,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             }
                             return true
                         }
+                    } else if (request.isForMainFrame && request.isRedirect && url.startsWith("http", true)) {
+                        recordNetworkLogEvent(
+                            NetworkLogEntry(
+                                url = url,
+                                host = UrlUtils.extractHost(url),
+                                method = "GET",
+                                resourceType = "DOC",
+                                isBlocked = false,
+                                reason = "Redirected",
+                                status = NetworkRequestStatus.REDIRECTED
+                            )
+                        )
                     }
                     return false
                 }
@@ -909,7 +955,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val safeUrl = url ?: return
                 if (safeUrl == "about:blank") return
                 userscriptEngine.updateTabUrl(tabId, safeUrl)
-                _uiState.update { it.copy(userscriptMenuCommands = it.userscriptMenuCommands.filterNot { c -> c.scriptId.isNotEmpty() }) }
+                if (tabId == _uiState.value.activeTabId) {
+                    _uiState.update { it.copy(userscriptMenuCommands = it.userscriptMenuCommands.filterNot { c -> c.scriptId.isNotEmpty() }) }
+                }
                 updateTab(tabId) {
                     it.copy(
                         url = safeUrl,
@@ -935,7 +983,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                 isPlaying = false,
                                 isCustomFullscreen = false,
                                 isCrossOriginUnobservable = false,
-                                isChipDismissedForTab = false
+                                isChipDismissedForTab = false,
+                                isVideoIsolated = false,
+                                isDrmProtected = false,
+                                videoRect = PipVideoRect()
                             )
                         )
                     }
@@ -998,10 +1049,78 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     userscriptEngine.injectForStage(view, tabId, safeUrl, UserscriptRunAt.DOCUMENT_END)
                     mainHandler.postDelayed({
                         webViews[tabId]?.let { liveWv ->
-                            userscriptEngine.injectForStage(liveWv, tabId, safeUrl, UserscriptRunAt.DOCUMENT_IDLE)
+                            if (liveWv.url == safeUrl) {
+                                userscriptEngine.injectForStage(liveWv, tabId, safeUrl, UserscriptRunAt.DOCUMENT_IDLE)
+                            }
                         }
                     }, 220L)
                 }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (view != null && webViews[tabId] !== view) return
+                val reqUrl = request?.url?.toString().orEmpty()
+                if (reqUrl.isBlank() || reqUrl == "about:blank") return
+                val code = error?.errorCode ?: ERROR_UNKNOWN
+                val desc = error?.description?.toString().orEmpty()
+                val category = NetworkErrorClassifier.classify(code, desc)
+                val dnsCfg = _uiState.value.dnsConfig
+                val dnsInfoLabel = if (dnsCfg.enabled && dnsCfg.protocol != DnsProtocol.SYSTEM) {
+                    "${dnsCfg.protocol.shortLabel} (${_uiState.value.dnsStatus.state.label})"
+                } else {
+                    "System DNS"
+                }
+                // Record failure accurately without ever counting it as a blocked advertisement
+                recordNetworkLogEvent(
+                    NetworkLogEntry(
+                        url = reqUrl,
+                        host = UrlUtils.extractHost(reqUrl),
+                        method = request?.method ?: "GET",
+                        resourceType = inferResourceType(reqUrl, request?.isForMainFrame == true),
+                        isBlocked = false,
+                        reason = desc.ifBlank { category.label },
+                        status = NetworkRequestStatus.FAILED,
+                        dnsInfo = dnsInfoLabel,
+                        failureCategory = category.label
+                    )
+                )
+                if (request?.isForMainFrame == true) {
+                    updateTab(tabId) { it.copy(isLoading = false, progress = 0) }
+                    if (tabId == _uiState.value.activeTabId) {
+                        showStatus("Page failed: ${category.label}")
+                    }
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (view != null && webViews[tabId] !== view) return
+                val reqUrl = request?.url?.toString().orEmpty()
+                val statusCode = errorResponse?.statusCode ?: return
+                if (reqUrl.isBlank() || statusCode < 400) return
+                val category = NetworkErrorClassifier.classifyHttpStatus(statusCode)
+                val isDnsBlock = statusCode == 403 &&
+                    errorResponse.reasonPhrase?.contains("DNS", ignoreCase = true) == true
+                recordNetworkLogEvent(
+                    NetworkLogEntry(
+                        url = reqUrl,
+                        host = UrlUtils.extractHost(reqUrl),
+                        method = request?.method ?: "GET",
+                        resourceType = inferResourceType(reqUrl, request?.isForMainFrame == true),
+                        isBlocked = isDnsBlock,
+                        reason = errorResponse.reasonPhrase?.takeIf { it.isNotBlank() } ?: "HTTP $statusCode",
+                        status = if (isDnsBlock) NetworkRequestStatus.BLOCKED else NetworkRequestStatus.FAILED,
+                        httpStatusCode = statusCode,
+                        failureCategory = if (isDnsBlock) "DNS filter block" else category.label
+                    )
+                )
             }
 
             override fun onReceivedSslError(
@@ -1098,8 +1217,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onCloseWindow(window: WebView?) {
-                val tabToClose = _uiState.value.tabs.firstOrNull { webViews[it.id] === window }
-                if (tabToClose != null && _uiState.value.tabs.size > 1) {
+                val tabToClose = _uiState.value.tabs.firstOrNull { webViews[it.id] === window } ?: return
+                val sameModeCount = _uiState.value.tabs.count { it.isPrivate == tabToClose.isPrivate }
+                if (sameModeCount > 1) {
                     closeTab(tabToClose.id)
                 }
             }
@@ -1510,6 +1630,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 sheetBackStack = nextStack,
                 isFloatingMenuOpen = false
             )
+        }
+        if (sheet == ActiveSheet.RESOURCE_INSPECTOR) {
+            inspectPageResources(pushSheet = false)
+        } else if (sheet == ActiveSheet.VIEW_SOURCE) {
+            loadPageSource(pushSheet = false)
         }
     }
 
@@ -2326,14 +2451,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun loadPageSource() {
+    private fun loadPageSource(pushSheet: Boolean = true) {
         val tab = _uiState.value.activeTab ?: return
-        val wv = webViews[tab.id] ?: return
         if (tab.isHome) {
             showStatus("Open a webpage to inspect source")
             return
         }
-        _uiState.update { it.copy(activeSheet = ActiveSheet.VIEW_SOURCE, isLoadingSource = true, pageSource = "") }
+        val wv = webViews[tab.id]
+        if (wv == null) {
+            showStatus("Webpage is not loaded yet — reload to view source")
+            return
+        }
+        if (pushSheet) {
+            _uiState.update { state ->
+                val stack = if (state.activeSheet != ActiveSheet.NONE && state.activeSheet != ActiveSheet.VIEW_SOURCE) {
+                    state.sheetBackStack + state.activeSheet
+                } else state.sheetBackStack
+                state.copy(
+                    activeSheet = ActiveSheet.VIEW_SOURCE,
+                    sheetBackStack = stack,
+                    isLoadingSource = true,
+                    pageSource = ""
+                )
+            }
+        } else {
+            _uiState.update { it.copy(isLoadingSource = true, pageSource = "") }
+        }
         vendor.executeScript(wv, "document.documentElement.outerHTML") { raw ->
             val unescaped = try {
                 if (raw.isNullOrBlank() || raw == "null") "(No HTML source available)"
@@ -2345,14 +2488,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun inspectPageResources() {
+    private fun inspectPageResources(pushSheet: Boolean = true) {
         val tab = _uiState.value.activeTab ?: return
-        val wv = webViews[tab.id] ?: return
         if (tab.isHome) {
             showStatus("Open a webpage to inspect resources")
             return
         }
-        _uiState.update { it.copy(activeSheet = ActiveSheet.RESOURCE_INSPECTOR, isLoadingResources = true, resourceInfo = null) }
+        val wv = webViews[tab.id]
+        if (wv == null) {
+            showStatus("Webpage is not loaded yet — reload to inspect")
+            return
+        }
+        if (pushSheet) {
+            _uiState.update { state ->
+                val stack = if (state.activeSheet != ActiveSheet.NONE && state.activeSheet != ActiveSheet.RESOURCE_INSPECTOR) {
+                    state.sheetBackStack + state.activeSheet
+                } else state.sheetBackStack
+                state.copy(
+                    activeSheet = ActiveSheet.RESOURCE_INSPECTOR,
+                    sheetBackStack = stack,
+                    isLoadingResources = true,
+                    resourceInfo = null
+                )
+            }
+        } else {
+            _uiState.update { it.copy(isLoadingResources = true, resourceInfo = null) }
+        }
         val script = """
             (function(){
                 var nav = performance.getEntriesByType ? performance.getEntriesByType('navigation')[0] : null;
@@ -3036,8 +3197,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             repository.deleteDownload(entity.id)
         }
     }
+    private fun recordNetworkLogEvent(entry: NetworkLogEntry) {
+        _uiState.update { state ->
+            state.copy(networkLog = (listOf(entry) + state.networkLog).take(150))
+        }
+    }
+
     fun clearNetworkLog() {
-        _uiState.update { it.copy(networkLog = emptyList()) }
+        _uiState.update { it.copy(networkLog = emptyList(), totalRequestsObserved = 0) }
     }
 
     // ---------------- Intelligent Popup Ads Blocking Agent ----------------
@@ -3598,13 +3765,138 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(pipState = it.pipState.copy(isSupportedOnDevice = supported)) }
     }
 
-    fun onPictureInPictureModeChanged(inPipMode: Boolean) {
+    /**
+     * Computes a screen-relative sourceRectHint for the active inline HTML5 video inside its WebView
+     * so Android's PiP transition animates directly from the video frame itself.
+     */
+    fun computePipSourceRectHint(): android.graphics.Rect? {
+        val pipState = _uiState.value.pipState
+        if (pipState.isInPipMode || pipState.isCustomFullscreen) return null
+        val wv = webViews[pipState.tabId] ?: return null
+        if (wv.width <= 0 || wv.height <= 0 || !pipState.videoRect.isValid) return null
+        val loc = IntArray(2)
+        wv.getLocationOnScreen(loc)
+        return com.example.video.PipParamsHelper.computeSourceRectHint(
+            videoRect = pipState.videoRect,
+            webViewLeftPx = loc[0],
+            webViewTopPx = loc[1],
+            webViewWidthPx = wv.width,
+            webViewHeightPx = wv.height
+        )
+    }
+
+    /**
+     * Isolates only the actual playing HTML5 <video> element BEFORE entering native PiP
+     * so Android's PiP window captures pure video (never the YouTube/browser UI).
+     * Never moves, clones, reloads, or extracts streams from the video element.
+     */
+    fun prepareVideoForPipEntry(onResult: (Boolean) -> Unit) {
+        val pipState = _uiState.value.pipState
+        if (pipState.tabId.isBlank()) {
+            onResult(false)
+            return
+        }
+        if (_customVideoView.value != null || pipState.isCustomFullscreen) {
+            enterVideoPipIsolation()
+            onResult(true)
+            return
+        }
+        val wv = webViews[pipState.tabId]
+        if (wv == null) {
+            onResult(false)
+            return
+        }
+        vendor.executeScript(wv, VideoPipScriptBuilder.buildIsolateVideoScript()) { raw ->
+            val ok = raw?.contains("ok") == true
+            if (ok) {
+                _uiState.update { s -> s.copy(pipState = s.pipState.copy(isVideoIsolated = true)) }
+                // Wait briefly for WebView GPU compositor to paint the isolated video-only frame
+                mainHandler.postDelayed({ onResult(true) }, 90L)
+            } else {
+                onResult(false)
+            }
+        }
+    }
+
+    /**
+     * Idempotently applies pure-video CSS isolation on the active PiP tab's WebView.
+     * Safe to invoke from onUserLeaveHint and onPictureInPictureModeChanged(true).
+     */
+    fun enterVideoPipIsolation() {
+        val pipState = _uiState.value.pipState
+        val wv = webViews[pipState.tabId] ?: return
+        vendor.executeScript(wv, VideoPipScriptBuilder.buildIsolateVideoScript()) { raw ->
+            if (raw?.contains("ok") == true) {
+                _uiState.update { s -> s.copy(pipState = s.pipState.copy(isVideoIsolated = true)) }
+            }
+        }
+    }
+
+    /**
+     * Removes pure-video CSS isolation and restores the exact original webpage layout and scroll position.
+     */
+    fun exitVideoPipIsolation() {
+        val pipState = _uiState.value.pipState
+        val wv = webViews[pipState.tabId]
+        if (wv != null) {
+            vendor.executeScript(wv, VideoPipScriptBuilder.buildRestorePageScript())
+        }
+        _uiState.update { s ->
+            if (s.pipState.isVideoIsolated) {
+                s.copy(pipState = s.pipState.copy(isVideoIsolated = false))
+            } else s
+        }
+    }
+
+    /**
+     * Toggles playback on the actual playing <video> element from native Android PiP controls.
+     */
+    fun togglePipVideoPlayback() {
+        val pipState = _uiState.value.pipState
+        val wv = webViews[pipState.tabId] ?: return
+        vendor.executeScript(wv, VideoPipScriptBuilder.buildTogglePlaybackScript()) { raw ->
+            val nowPlaying = when {
+                raw?.contains("playing") == true -> true
+                raw?.contains("paused") == true -> false
+                else -> pipState.isPlaying
+            }
+            _uiState.update { s ->
+                if (s.pipState.tabId == pipState.tabId) {
+                    s.copy(pipState = s.pipState.copy(isPlaying = nowPlaying))
+                } else s
+            }
+        }
+    }
+
+    /**
+     * Pauses the PiP video when the user explicitly dismisses the floating PiP window via Close (X).
+     */
+    fun pausePipVideo() {
+        val pipState = _uiState.value.pipState
+        val wv = webViews[pipState.tabId] ?: return
+        vendor.executeScript(wv, VideoPipScriptBuilder.buildPausePlaybackScript())
+        _uiState.update { s ->
+            if (s.pipState.tabId == pipState.tabId) {
+                s.copy(pipState = s.pipState.copy(isPlaying = false))
+            } else s
+        }
+    }
+
+    fun onPictureInPictureModeChanged(inPipMode: Boolean, shouldPauseOnExit: Boolean = false) {
         _uiState.update { state ->
             state.copy(
                 isFloatingMenuOpen = if (inPipMode) false else state.isFloatingMenuOpen,
                 activeSheet = if (inPipMode) ActiveSheet.NONE else state.activeSheet,
                 pipState = state.pipState.copy(isInPipMode = inPipMode)
             )
+        }
+        if (inPipMode) {
+            enterVideoPipIsolation()
+        } else {
+            exitVideoPipIsolation()
+            if (shouldPauseOnExit) {
+                pausePipVideo()
+            }
         }
     }
 
@@ -3644,7 +3936,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     hasActiveVideo = false,
                     isPlaying = false,
                     isCustomFullscreen = false,
+                    isVideoIsolated = false,
                     isCrossOriginUnobservable = false,
+                    isDrmProtected = false,
+                    videoRect = PipVideoRect(),
                     isChipDismissedForTab = false
                 )
             )
@@ -3663,10 +3958,56 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             videoHeight: Int,
             isCrossOrigin: Boolean
         ) {
+            reportVideoStateV2(
+                token = token,
+                hasVideo = hasVideo,
+                isPlaying = isPlaying,
+                videoWidth = videoWidth,
+                videoHeight = videoHeight,
+                isCrossOrigin = isCrossOrigin,
+                isDrm = false,
+                rectLeft = 0,
+                rectTop = 0,
+                rectRight = 0,
+                rectBottom = 0,
+                viewportWidth = 0,
+                viewportHeight = 0
+            )
+        }
+
+        @JavascriptInterface
+        fun reportVideoStateV2(
+            token: String,
+            hasVideo: Boolean,
+            isPlaying: Boolean,
+            videoWidth: Int,
+            videoHeight: Int,
+            isCrossOrigin: Boolean,
+            isDrm: Boolean,
+            rectLeft: Int,
+            rectTop: Int,
+            rectRight: Int,
+            rectBottom: Int,
+            viewportWidth: Int,
+            viewportHeight: Int
+        ) {
             if (!pipTokenGuard.isValid(token)) return
             val safeW = if (videoWidth in 1..7680) videoWidth else 16
             val safeH = if (videoHeight in 1..7680) videoHeight else 9
+            val rect = if (viewportWidth > 0 && viewportHeight > 0 && rectRight > rectLeft && rectBottom > rectTop) {
+                PipVideoRect(
+                    left = rectLeft.toFloat(),
+                    top = rectTop.toFloat(),
+                    right = rectRight.toFloat(),
+                    bottom = rectBottom.toFloat(),
+                    viewportWidth = viewportWidth.toFloat(),
+                    viewportHeight = viewportHeight.toFloat()
+                )
+            } else {
+                PipVideoRect()
+            }
             mainHandler.post {
+                if (webViews[tabId] == null) return@post
                 updateTab(tabId) { it.copy(hasActiveVideo = hasVideo, isPlayingVideo = isPlaying) }
                 _uiState.update { state ->
                     val current = state.pipState
@@ -3684,7 +4025,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                 isPlaying = isPlaying,
                                 videoWidth = if (hasVideo && videoWidth > 0 && videoHeight > 0) safeW else current.videoWidth,
                                 videoHeight = if (hasVideo && videoWidth > 0 && videoHeight > 0) safeH else current.videoHeight,
+                                videoRect = if (!current.isInPipMode && rect.isValid) rect else current.videoRect,
                                 isCrossOriginUnobservable = isCrossOrigin,
+                                isDrmProtected = isDrm,
                                 isChipDismissedForTab = if (shouldResetDismiss) false else current.isChipDismissedForTab
                             )
                         )
@@ -3698,10 +4041,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        if (pendingStatsFlushCount.getAndSet(0) > 0) {
+            val snap = adBlockEngine.snapshotStats()
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                runCatching { repository.savePrivacyStats(snap) }
+            }
+        }
         exitCustomVideoFullscreenInternal(invokeCallback = true)
         webViewDnsBridge.clear()
         tts?.shutdown()
-        webViews.values.forEach { vendor.destroyView(it) }
+        webViews.values.forEach { wv ->
+            runCatching { wv.evaluateJavascript(VideoPipScriptBuilder.buildRestorePageScript(), null) }
+            vendor.destroyView(wv)
+        }
         webViews.clear()
     }
 }

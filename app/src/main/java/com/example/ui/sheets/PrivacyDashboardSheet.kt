@@ -67,6 +67,10 @@ fun PrivacyDashboardSheet(
     isCurrentSiteProtected: Boolean,
     isCurrentSiteWhitelisted: Boolean,
     currentSiteBlockedCount: Int,
+    totalRequestsObserved: Int = 0,
+    localDnsFilterBlocks: Long = 0L,
+    upstreamDnsFilterBlocks: Long = 0L,
+    webViewCoverage: com.example.privacy.dns.WebViewDnsCoverageState = com.example.privacy.dns.WebViewDnsCoverageState.DISABLED,
     onApplyPreset: (PrivacyPreset) -> Unit,
     onToggleCurrentSiteProtection: () -> Unit,
     onOpenSheet: (ActiveSheet) -> Unit,
@@ -171,12 +175,21 @@ fun PrivacyDashboardSheet(
                 ) {
                     StatusTile(
                         title = "Private DNS",
-                        value = if (dnsConfig.enabled) dnsStatus.state.label else "Off",
-                        subtitle = dnsConfig.activeProviderLabel,
-                        accent = when (dnsStatus.state) {
-                            DnsConnectionState.CONNECTED -> colors.accent
-                            DnsConnectionState.DEGRADED_FALLBACK -> colors.warning
-                            DnsConnectionState.FAILED -> colors.danger
+                        value = when {
+                            !dnsConfig.enabled -> "Off"
+                            dnsConfig.protocol == com.example.privacy.dns.DnsProtocol.SYSTEM -> "System"
+                            webViewCoverage == com.example.privacy.dns.WebViewDnsCoverageState.ERROR -> "Proxy Error"
+                            webViewCoverage == com.example.privacy.dns.WebViewDnsCoverageState.UNSUPPORTED -> "Limited"
+                            else -> dnsStatus.state.label
+                        },
+                        subtitle = if (dnsConfig.enabled) "${dnsConfig.activeProviderLabel} · ${webViewCoverage.label}" else dnsConfig.activeProviderLabel,
+                        accent = when {
+                            !dnsConfig.enabled -> colors.textSecondary
+                            webViewCoverage == com.example.privacy.dns.WebViewDnsCoverageState.ERROR -> colors.danger
+                            webViewCoverage == com.example.privacy.dns.WebViewDnsCoverageState.UNSUPPORTED -> colors.warning
+                            dnsStatus.state == DnsConnectionState.CONNECTED -> colors.accent
+                            dnsStatus.state == DnsConnectionState.DEGRADED_FALLBACK -> colors.warning
+                            dnsStatus.state == DnsConnectionState.FAILED -> colors.danger
                             else -> colors.textSecondary
                         },
                         onClick = { onOpenSheet(ActiveSheet.PRIVATE_DNS) },
@@ -227,8 +240,8 @@ fun PrivacyDashboardSheet(
                         HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
-                                text = "Tracking Protection: ${if (adBlockConfig.trackingProtectionEnabled && adBlockConfig.masterEnabled) "On" else "Off"}",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "Session Requests: $totalRequestsObserved · DNS Blocks: ${localDnsFilterBlocks + upstreamDnsFilterBlocks}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                                 color = colors.textSecondary
                             )
                             Text(
@@ -237,6 +250,11 @@ fun PrivacyDashboardSheet(
                                 color = colors.textSecondary
                             )
                         }
+                        Text(
+                            text = "Tracking Protection: ${if (adBlockConfig.trackingProtectionEnabled && adBlockConfig.masterEnabled) "On" else "Off"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary
+                        )
                         Text(
                             text = "Last filter update: ${if (stats.lastFilterUpdateMs > 0L) dateFmt.format(Date(stats.lastFilterUpdateMs)) else "Built-in rules active (not yet fetched)"}",
                             style = MaterialTheme.typography.labelSmall,

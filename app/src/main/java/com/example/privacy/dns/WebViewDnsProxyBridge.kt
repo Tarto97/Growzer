@@ -85,15 +85,20 @@ class WebViewDnsProxyBridge(
         }.getOrDefault(false)
 
         if (supported && proxyOverrideApplied) {
-            runCatching {
+            val cleared = runCatching {
                 ProxyController.getInstance().clearProxyOverride(directExecutor) {
                     proxyOverrideApplied = false
+                    proxyServer.stop()
                 }
+            }
+            if (cleared.isFailure) {
+                proxyOverrideApplied = false
+                proxyServer.stop()
             }
         } else {
             proxyOverrideApplied = false
+            proxyServer.stop()
         }
-        proxyServer.stop()
         _coverageState.value = WebViewDnsCoverageState.DISABLED
     }
 

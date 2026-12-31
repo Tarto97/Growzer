@@ -382,6 +382,7 @@ data class ProxyStatsSnapshot(
     val connectTunnels: Long = 0L,
     val dnsFailures: Long = 0L,
     val localFilterBlocks: Long = 0L,
+    val upstreamFilterBlocks: Long = 0L,
     val rejectedLoopback: Long = 0L,
     val lastError: String? = null
 )
@@ -400,6 +401,7 @@ data class DnsDiagnosticsSnapshot(
     val proxyConnectTunnels: Long = 0L,
     val proxyDnsFailures: Long = 0L,
     val localFilterBlocks: Long = 0L,
+    val upstreamFilterBlocks: Long = 0L,
     val ipv4Enabled: Boolean = true,
     val ipv6Enabled: Boolean = true,
     val lastIpv4Count: Int = 0,

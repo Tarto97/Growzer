@@ -177,9 +177,9 @@ fun GrowzerBrowserScreen(
         }
     }
 
-    // True Picture-in-Picture presentation: show only video / WebView with zero browser chrome
+    // True Picture-in-Picture presentation: show only the isolated video surface with zero browser chrome
     if (state.pipState.isInPipMode) {
-        val pipTab = state.tabs.firstOrNull { it.id == state.pipState.tabId } ?: activeTab
+        val pipTab = state.tabs.firstOrNull { it.id == state.pipState.tabId }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -580,8 +580,8 @@ fun GrowzerBrowserScreen(
             )
 
             ActiveSheet.TOOLS -> ToolsHubSheet(
-                totalBlocked = state.totalBlockedRequests,
-                builtInRules = viewModel.contentBlocker.ruleCount(),
+                totalBlocked = state.privacyStats.totalBlocked.toInt(),
+                builtInRules = viewModel.adBlockEngine.ruleCount(),
                 onOpenSheet = { viewModel.openSheet(it) },
                 onClose = { viewModel.closeSheet() }
             )
@@ -686,6 +686,10 @@ fun GrowzerBrowserScreen(
                 isCurrentSiteProtected = activeTab?.blockingDisabledForSite != true,
                 isCurrentSiteWhitelisted = activeTab?.domain?.let { viewModel.adBlockEngine.isSiteWhitelisted(it) } == true,
                 currentSiteBlockedCount = activeTab?.blockedCount ?: 0,
+                totalRequestsObserved = state.totalRequestsObserved,
+                localDnsFilterBlocks = state.dnsDiagnostics.localFilterBlocks,
+                upstreamDnsFilterBlocks = state.dnsDiagnostics.upstreamFilterBlocks,
+                webViewCoverage = state.dnsDiagnostics.webViewCoverage,
                 onApplyPreset = { viewModel.applyPrivacyPreset(it) },
                 onToggleCurrentSiteProtection = { viewModel.toggleCurrentSiteAdBlocking(temporary = false) },
                 onOpenSheet = { viewModel.openSheet(it) },

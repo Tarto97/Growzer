@@ -31,6 +31,9 @@
     <string name="cd_enter_pip">Enter Picture-in-Picture</string>
     <string name="cd_dismiss_pip">Dismiss Picture-in-Picture button</string>
     <string name="cd_exit_video_fullscreen">Exit fullscreen video</string>
+    <string name="pip_action_play">Play</string>
+    <string name="pip_action_pause">Pause</string>
+    <string name="pip_action_toggle_desc">Play or pause video</string>
     <string name="address_placeholder">Search or enter address</string>
     <string name="runtime_missing_title">Android System WebView Unavailable</string>
     <string name="runtime_missing_body">Growzer uses the operating system\'s native WebView runtime instead of bundling its own rendering engine. Install or enable Android System WebView from Google Play to browse the web.</string>

@@ -138,6 +138,7 @@ class PrivateDnsManager : Dns {
         val state = when {
             !config.enabled -> DnsConnectionState.DISABLED
             config.protocol == DnsProtocol.SYSTEM -> DnsConnectionState.SYSTEM_DEFAULT
+            changedEndpoint -> DnsConnectionState.CONNECTING
             else -> _status.value.state.takeIf {
                 it == DnsConnectionState.CONNECTED || it == DnsConnectionState.DEGRADED_FALLBACK
             } ?: DnsConnectionState.CONNECTING
@@ -151,7 +152,8 @@ class PrivateDnsManager : Dns {
             cacheHits = cacheHits.get(),
             cacheMisses = cacheMisses.get(),
             fallbackEvents = fallbackEvents.get(),
-            lastError = if (!config.enabled) null else _status.value.lastError
+            lastError = if (!config.enabled || changedEndpoint) null else _status.value.lastError,
+            resolvedProviderOverride = if (changedEndpoint) null else _status.value.resolvedProviderOverride
         )
     }
 
@@ -191,6 +193,7 @@ class PrivateDnsManager : Dns {
             proxyConnectTunnels = proxyStats.connectTunnels,
             proxyDnsFailures = proxyStats.dnsFailures,
             localFilterBlocks = proxyStats.localFilterBlocks,
+            upstreamFilterBlocks = proxyStats.upstreamFilterBlocks,
             ipv4Enabled = cfg.supportIpv4,
             ipv6Enabled = cfg.supportIpv6,
             lastIpv4Count = snap.lastIpv4Count,
@@ -244,9 +247,15 @@ class PrivateDnsManager : Dns {
             addresses
         } catch (e: Exception) {
             val safeError = DnsSanitizer.redactMessage(e.message) ?: "Encrypted DNS lookup failed"
-            if (cfg.fallbackPolicy == DnsFallbackPolicy.STRICT) {
-                recordFailure(cfg, "$safeError (strict mode — no fallback)")
-                throw UnknownHostException("Strict Private DNS failed: $safeError")
+            val isAuthoritativeNegative = e is UnknownHostException &&
+                (safeError.contains("NXDOMAIN", ignoreCase = true) || safeError.contains("no records", ignoreCase = true))
+            if (isAuthoritativeNegative || cfg.fallbackPolicy == DnsFallbackPolicy.STRICT) {
+                if (!isAuthoritativeNegative) {
+                    recordFailure(cfg, "$safeError (strict mode — no fallback)")
+                }
+                throw UnknownHostException(
+                    if (isAuthoritativeNegative) safeError else "Strict Private DNS failed: $safeError"
+                )
             }
             try {
                 val fallback = filterAddressFamilies(Dns.SYSTEM.lookup(cleanHost), cfg)

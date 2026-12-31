@@ -157,6 +157,80 @@ class TabManagerAndPipTest {
         assertTrue(script.contains("loadedmetadata"))
         assertTrue(script.contains("hasCrossOriginVideoIframe"))
         assertTrue(script.contains("fullscreenchange"))
+        assertTrue(script.contains("yt-navigate-finish"))
+        assertTrue(script.contains("reportVideoStateV2"))
+        assertTrue(script.contains("mediaKeys"))
         assertFalse("Observer script must not poll with setInterval", script.contains("setInterval"))
+    }
+
+    @Test
+    fun pipVideoState_rejectsCrossOriginUnobservableIframe() {
+        val crossOrigin = PipVideoState(
+            tabId = "t1",
+            hasActiveVideo = true,
+            isPlaying = true,
+            isSupportedOnDevice = true,
+            isCrossOriginUnobservable = true
+        )
+        assertFalse(crossOrigin.canEnterPip)
+        assertFalse(crossOrigin.shouldAutoEnterOnLeave)
+        assertFalse(crossOrigin.shouldShowFloatingChip)
+    }
+
+    @Test
+    fun pipParamsHelper_computesClampedSourceRectHint() {
+        val rect = com.example.video.PipVideoRect(
+            left = 0f,
+            top = 56f,
+            right = 360f,
+            bottom = 258f,
+            viewportWidth = 360f,
+            viewportHeight = 720f
+        )
+        val result = PipParamsHelper.computeSourceRectHint(
+            videoRect = rect,
+            webViewLeftPx = 0,
+            webViewTopPx = 120,
+            webViewWidthPx = 1080,
+            webViewHeightPx = 2160
+        )
+        val rectPx = requireNotNull(result)
+        assertEquals(0, rectPx.left)
+        assertEquals(288, rectPx.top)
+        assertEquals(1080, rectPx.right)
+        assertEquals(894, rectPx.bottom)
+
+        // Invalid viewport returns null
+        val invalid = rect.copy(viewportWidth = 0f)
+        assertEquals(
+            null,
+            PipParamsHelper.computeSourceRectHint(invalid, 0, 0, 1080, 2160)
+        )
+    }
+
+    @Test
+    fun videoPipIsolationAndRestoreScripts_isolateWithoutMovingVideoOrPolling() {
+        val isolate = VideoPipScriptBuilder.buildIsolateVideoScript()
+        assertTrue(isolate.contains(VideoPipScriptBuilder.ISOLATION_STYLE_ID))
+        assertTrue(isolate.contains(VideoPipScriptBuilder.PIP_MODE_ATTR))
+        assertTrue(isolate.contains("object-fit: contain !important"))
+        assertTrue(isolate.contains("transform: none !important"))
+        assertTrue(isolate.contains("visibility: hidden !important"))
+        assertTrue(isolate.contains("ytp-chrome-top"))
+        assertTrue(isolate.contains("z-index: 2147483647 !important"))
+        assertFalse("Must never poll with setInterval", isolate.contains("setInterval"))
+        assertFalse("Must never detach/reparent video node", isolate.contains("appendChild(v)"))
+
+        val restore = VideoPipScriptBuilder.buildRestorePageScript()
+        assertTrue(restore.contains("removeAttribute('${VideoPipScriptBuilder.PIP_MODE_ATTR}')"))
+        assertTrue(restore.contains("removeChild(style)"))
+        assertTrue(restore.contains("__growzerPipSavedScroll"))
+
+        val toggle = VideoPipScriptBuilder.buildTogglePlaybackScript()
+        assertTrue(toggle.contains("v.play()"))
+        assertTrue(toggle.contains("v.pause()"))
+
+        val pause = VideoPipScriptBuilder.buildPausePlaybackScript()
+        assertTrue(pause.contains(".pause()"))
     }
 }

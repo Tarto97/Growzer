@@ -206,14 +206,19 @@ fun NetworkLogSheet(
     onClose: () -> Unit
 ) {
     val colors = GrowzerThemeTokens.colors
-    var onlyBlocked by remember { mutableStateOf(false) }
-    val filtered = remember(entries, onlyBlocked) {
-        if (onlyBlocked) entries.filter { it.isBlocked } else entries
+    var selectedFilter by remember { mutableStateOf<com.example.core.NetworkRequestStatus?>(null) }
+    val timeFmt = remember { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()) }
+    val filtered = remember(entries, selectedFilter) {
+        if (selectedFilter == null) entries else entries.filter { it.status == selectedFilter }
     }
+    val allowedCount = remember(entries) { entries.count { it.status == com.example.core.NetworkRequestStatus.ALLOWED } }
+    val blockedCount = remember(entries) { entries.count { it.status == com.example.core.NetworkRequestStatus.BLOCKED } }
+    val failedCount = remember(entries) { entries.count { it.status == com.example.core.NetworkRequestStatus.FAILED } }
+    val redirectedCount = remember(entries) { entries.count { it.status == com.example.core.NetworkRequestStatus.REDIRECTED } }
 
     GrowzerOverlayScreen(
         title = "Network Log",
-        subtitle = "${entries.size} captured · $totalBlocked blocked total",
+        subtitle = "${entries.size} captured · $totalBlocked blocked · $failedCount failed",
         onClose = onClose,
         headerActions = {
             if (entries.isNotEmpty()) {
@@ -224,25 +229,42 @@ fun NetworkLogSheet(
         }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilterChip(
-                selected = !onlyBlocked,
-                onClick = { onlyBlocked = false },
+                selected = selectedFilter == null,
+                onClick = { selectedFilter = null },
                 label = { Text("All (${entries.size})") }
             )
             FilterChip(
-                selected = onlyBlocked,
-                onClick = { onlyBlocked = true },
-                label = { Text("Blocked (${entries.count { it.isBlocked }})") }
+                selected = selectedFilter == com.example.core.NetworkRequestStatus.BLOCKED,
+                onClick = { selectedFilter = com.example.core.NetworkRequestStatus.BLOCKED },
+                label = { Text("Blocked ($blockedCount)") }
+            )
+            FilterChip(
+                selected = selectedFilter == com.example.core.NetworkRequestStatus.FAILED,
+                onClick = { selectedFilter = com.example.core.NetworkRequestStatus.FAILED },
+                label = { Text("Failed ($failedCount)") }
+            )
+            FilterChip(
+                selected = selectedFilter == com.example.core.NetworkRequestStatus.REDIRECTED,
+                onClick = { selectedFilter = com.example.core.NetworkRequestStatus.REDIRECTED },
+                label = { Text("Redirected ($redirectedCount)") }
+            )
+            FilterChip(
+                selected = selectedFilter == com.example.core.NetworkRequestStatus.ALLOWED,
+                onClick = { selectedFilter = com.example.core.NetworkRequestStatus.ALLOWED },
+                label = { Text("Allowed ($allowedCount)") }
             )
         }
         if (filtered.isEmpty()) {
             GrowzerEmptyState(
                 icon = Icons.Outlined.NetworkCheck,
                 title = "No Network Requests",
-                description = "Load any webpage to inspect live intercepted requests and tracker blocks."
+                description = "Load any webpage to inspect live intercepted requests, errors, redirects, and tracker blocks."
             )
         } else {
             LazyColumn(
@@ -250,6 +272,13 @@ fun NetworkLogSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(filtered, key = { it.id }) { entry ->
+                    val badgeColor = when (entry.status) {
+                        com.example.core.NetworkRequestStatus.BLOCKED -> colors.danger
+                        com.example.core.NetworkRequestStatus.FAILED -> colors.warning
+                        com.example.core.NetworkRequestStatus.REDIRECTED -> colors.accentSecondary
+                        com.example.core.NetworkRequestStatus.PENDING -> colors.textSecondary
+                        com.example.core.NetworkRequestStatus.ALLOWED -> colors.accent
+                    }
                     GrowzerCard {
                         Column(
                             modifier = Modifier.padding(12.dp),
@@ -257,17 +286,33 @@ fun NetworkLogSheet(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Surface(
-                                    color = if (entry.isBlocked) colors.danger.copy(alpha = 0.18f) else colors.accent.copy(alpha = 0.15f),
+                                    color = badgeColor.copy(alpha = 0.18f),
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(
-                                        text = if (entry.isBlocked) "BLOCKED" else entry.resourceType,
+                                        text = if (entry.httpStatusCode != null) {
+                                            "${entry.status.label} ${entry.httpStatusCode}"
+                                        } else {
+                                            entry.status.label
+                                        },
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = if (entry.isBlocked) colors.danger else colors.accent,
+                                        color = badgeColor,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = colors.surfaceSecondary,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = entry.resourceType,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                        color = colors.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                     )
                                 }
                                 Text(
@@ -276,7 +321,13 @@ fun NetworkLogSheet(
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.textPrimary,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = timeFmt.format(java.util.Date(entry.timestamp)),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                    color = colors.textSecondary
                                 )
                             }
                             Text(
@@ -286,11 +337,22 @@ fun NetworkLogSheet(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (!entry.reason.isNullOrBlank()) {
+                            if (!entry.dnsInfo.isNullOrBlank()) {
                                 Text(
-                                    text = entry.reason,
+                                    text = "DNS: ${entry.dnsInfo}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = colors.danger
+                                    color = colors.accentSecondary
+                                )
+                            }
+                            val detailText = listOfNotNull(
+                                entry.failureCategory?.takeIf { it.isNotBlank() },
+                                entry.reason?.takeIf { it.isNotBlank() }
+                            ).distinct().joinToString(" · ")
+                            if (detailText.isNotBlank()) {
+                                Text(
+                                    text = detailText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeColor
                                 )
                             }
                         }

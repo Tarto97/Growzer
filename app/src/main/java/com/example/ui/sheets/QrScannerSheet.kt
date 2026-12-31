@@ -72,6 +72,8 @@ fun QrScannerSheet(
         )
     }
     var scannedOnce by remember { mutableStateOf(false) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+    var boundCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -83,7 +85,11 @@ fun QrScannerSheet(
 
     val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(Unit) {
-        onDispose { analyzerExecutor.shutdown() }
+        onDispose {
+            runCatching { boundCameraProvider?.unbindAll() }
+            boundCameraProvider = null
+            analyzerExecutor.shutdown()
+        }
     }
 
     GrowzerOverlayScreen(
@@ -128,6 +134,36 @@ fun QrScannerSheet(
                     }
                 }
             }
+        } else if (cameraError != null) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.QrCodeScanner,
+                        contentDescription = null,
+                        tint = colors.warning,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Text(
+                        text = "Camera Unavailable",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = cameraError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         } else {
             Box(modifier = Modifier.fillMaxSize()) {
                 AndroidView(
@@ -137,6 +173,7 @@ fun QrScannerSheet(
                         cameraProviderFuture.addListener({
                             try {
                                 val cameraProvider = cameraProviderFuture.get()
+                                boundCameraProvider = cameraProvider
                                 val preview = Preview.Builder().build().apply {
                                     setSurfaceProvider(previewView.surfaceProvider)
                                 }
@@ -160,8 +197,8 @@ fun QrScannerSheet(
                                     preview,
                                     analysis
                                 )
-                            } catch (_: Exception) {
-                                // Camera unavailable on emulator without virtual camera
+                            } catch (e: Exception) {
+                                cameraError = e.localizedMessage ?: "No compatible back camera found on this device."
                             }
                         }, ContextCompat.getMainExecutor(ctx))
                         previewView
@@ -207,10 +244,31 @@ private class ZxingQrAnalyzer(private val onDecoded: (String) -> Unit) : ImageAn
         try {
             val plane = image.planes.firstOrNull() ?: return
             val buffer = plane.buffer
-            val data = ByteArray(buffer.remaining())
-            buffer.get(data)
             val width = image.width
             val height = image.height
+            val rowStride = plane.rowStride
+            val pixelStride = plane.pixelStride
+            val data = if (rowStride == width && pixelStride == 1) {
+                ByteArray(buffer.remaining()).also { buffer.get(it) }
+            } else {
+                val tight = ByteArray(width * height)
+                val rowData = ByteArray(rowStride)
+                for (row in 0 until height) {
+                    val remaining = buffer.remaining()
+                    if (remaining <= 0) break
+                    val toRead = minOf(rowStride, remaining)
+                    buffer.get(rowData, 0, toRead)
+                    if (pixelStride == 1) {
+                        System.arraycopy(rowData, 0, tight, row * width, minOf(width, toRead))
+                    } else {
+                        for (col in 0 until width) {
+                            val idx = col * pixelStride
+                            if (idx < toRead) tight[row * width + col] = rowData[idx]
+                        }
+                    }
+                }
+                tight
+            }
             val source = PlanarYUVLuminanceSource(data, width, height, 0, 0, width, height, false)
             val bitmap = BinaryBitmap(HybridBinarizer(source))
             val result = reader.decodeWithState(bitmap)

@@ -94,6 +94,52 @@ data class BrowserTab(
     val domain: String get() = if (isHome) "growzer://home" else UrlUtils.extractHost(url)
 }
 
+enum class NetworkRequestStatus(val label: String) {
+    ALLOWED("ALLOWED"),
+    BLOCKED("BLOCKED"),
+    FAILED("FAILED"),
+    REDIRECTED("REDIRECTED"),
+    PENDING("PENDING")
+}
+
+enum class NetworkErrorCategory(val label: String) {
+    DNS_FAILURE("DNS resolution failure"),
+    PROXY_FAILURE("Proxy connection failure"),
+    TLS_FAILURE("TLS handshake failure"),
+    CONNECTION_RESET("Connection reset"),
+    CONNECTION_CLOSED("Connection closed"),
+    TIMEOUT("Network timeout"),
+    SERVER_REJECTION("Remote server rejection"),
+    UNKNOWN("Network error")
+}
+
+object NetworkErrorClassifier {
+    /**
+     * Classifies WebView / transport errors without falsely treating
+     * generic connection closures as DNS or ad-blocking events.
+     */
+    fun classify(errorCode: Int, description: String?): NetworkErrorCategory {
+        val msg = description.orEmpty().uppercase()
+        return when {
+            "ERR_NAME_NOT_RESOLVED" in msg || "ERR_DNS" in msg || errorCode == -2 -> NetworkErrorCategory.DNS_FAILURE
+            "ERR_PROXY" in msg || "ERR_TUNNEL_CONNECTION_FAILED" in msg || errorCode == -5 -> NetworkErrorCategory.PROXY_FAILURE
+            "ERR_SSL" in msg || "ERR_CERT" in msg || errorCode == -11 -> NetworkErrorCategory.TLS_FAILURE
+            "ERR_CONNECTION_RESET" in msg || "ERR_ABORTED" in msg -> NetworkErrorCategory.CONNECTION_RESET
+            "ERR_CONNECTION_CLOSED" in msg || "ERR_EMPTY_RESPONSE" in msg -> NetworkErrorCategory.CONNECTION_CLOSED
+            "ERR_TIMED_OUT" in msg || "ERR_CONNECTION_TIMED_OUT" in msg || errorCode == -8 -> NetworkErrorCategory.TIMEOUT
+            "ERR_CONNECTION_REFUSED" in msg || errorCode == -6 -> NetworkErrorCategory.SERVER_REJECTION
+            else -> NetworkErrorCategory.UNKNOWN
+        }
+    }
+
+    fun classifyHttpStatus(statusCode: Int): NetworkErrorCategory = when {
+        statusCode == 407 || statusCode == 502 || statusCode == 504 -> NetworkErrorCategory.PROXY_FAILURE
+        statusCode in 500..599 -> NetworkErrorCategory.SERVER_REJECTION
+        statusCode in 400..499 -> NetworkErrorCategory.SERVER_REJECTION
+        else -> NetworkErrorCategory.UNKNOWN
+    }
+}
+
 data class NetworkLogEntry(
     val id: String = UUID.randomUUID().toString(),
     val url: String,
@@ -102,7 +148,11 @@ data class NetworkLogEntry(
     val resourceType: String,
     val isBlocked: Boolean,
     val reason: String?,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val status: NetworkRequestStatus = if (isBlocked) NetworkRequestStatus.BLOCKED else NetworkRequestStatus.ALLOWED,
+    val httpStatusCode: Int? = null,
+    val dnsInfo: String? = null,
+    val failureCategory: String? = null
 )
 
 data class PageResourceInfo(
@@ -249,6 +299,7 @@ data class BrowserUiState(
     val sitePolicies: List<SitePolicyEntity> = emptyList(),
     val adBlockRules: List<AdBlockRuleEntity> = emptyList(),
     val networkLog: List<NetworkLogEntry> = emptyList(),
+    val totalRequestsObserved: Int = 0,
     val totalBlockedRequests: Int = 0,
     val pageSource: String = "",
     val isLoadingSource: Boolean = false,

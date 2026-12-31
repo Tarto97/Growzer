@@ -214,6 +214,7 @@ fun DnsDiagnosticsSheet(
                         MetricPair("HTTPS CONNECT Tunnels", "${diagnostics.proxyConnectTunnels}")
                         MetricPair("Proxy DNS Failures", "${diagnostics.proxyDnsFailures}")
                         MetricPair("Local DNS Filter Blocks", "${diagnostics.localFilterBlocks}")
+                        MetricPair("Upstream DNS Filter Blocks", "${diagnostics.upstreamFilterBlocks}")
                         HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
                         MetricPair("DNS Cache", if (diagnostics.cacheEnabled) "Enabled (${diagnostics.cacheEntryCount} entries)" else "Disabled")
                         MetricPair("Cache Hits / Misses", "${diagnostics.cacheHits} / ${diagnostics.cacheMisses}")
