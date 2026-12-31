@@ -894,7 +894,38 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     fetchUserscriptForReview(url, detectRepoSourceType(url))
                     return true
                 }
-                if (url.startsWith("http://", true) || url.startsWith("https://", true) || url.startsWith("file://", true)) {
+                // Allow Growzer's isolated local HTML5 media player to switch to Native Media3 or external player
+                if (url.startsWith("growzer-player://", ignoreCase = true)) {
+                    val currentUrl = view?.url.orEmpty()
+                    if (localMediaBridge.isVirtualMediaUrl(currentUrl)) {
+                        val uri = runCatching { Uri.parse(url) }.getOrNull()
+                        val action = uri?.host.orEmpty()
+                        val token = uri?.path?.trimStart('/').orEmpty()
+                        val session = storageAccessManager.getSession(token)
+                        if (session != null) {
+                            when (action) {
+                                "native" -> openLocalUri(
+                                    tabId = tabId,
+                                    rawUri = session.entry.uriString,
+                                    sourceHint = session.entry.sourceType,
+                                    forceRenderer = com.example.localfile.MediaRendererTarget.NATIVE_MEDIA3
+                                )
+                                "external" -> openLocalExternally(session.entry.uriString, session.entry.mimeType)
+                            }
+                        }
+                    }
+                    return true
+                }
+                // Security: never allow remote websites to navigate or redirect into local file/content/virtual origins
+                val currentPageUrl = view?.url.orEmpty()
+                val isFromRemotePage = currentPageUrl.startsWith("http://", true) || currentPageUrl.startsWith("https://", true)
+                if (isFromRemotePage && !localMediaBridge.isVirtualMediaUrl(currentPageUrl)) {
+                    if (UrlUtils.isLocalFileUri(url) || localMediaBridge.isVirtualMediaUrl(url)) {
+                        showStatus("Blocked website attempt to access local storage")
+                        return true
+                    }
+                }
+                if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
                     val isRedirect = request.isForMainFrame && request.isRedirect
                     val hasGesture = request.hasGesture()
                     val originUrl = view?.url.orEmpty()
@@ -1349,33 +1380,67 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         persistTabs()
     }
 
-    fun openLocalUri(tabId: String? = null, rawUri: String, sourceHint: LocalFileSourceType? = null) {
+    fun openLocalUri(
+        tabId: String? = null,
+        rawUri: String,
+        sourceHint: LocalFileSourceType? = null,
+        forceRenderer: com.example.localfile.MediaRendererTarget? = null
+    ) {
         val targetTabId = tabId ?: _uiState.value.activeTab?.id ?: return
         val result = localFileResolver.resolve(rawUri, sourceHint)
         when (result) {
             is LocalFileAccessResult.Ready -> {
                 val entry = result.entry
                 if (entry.category == LocalFileCategory.VIDEO || entry.category == LocalFileCategory.AUDIO) {
-                    // Stream via token-gated virtual HTTPS origin so global allowFileAccess stays false
-                    val session = storageAccessManager.registerMediaSession(entry)
-                    updateTab(targetTabId) {
-                        it.copy(
-                            url = session.playerUrl,
-                            title = entry.displayName,
-                            isLoading = true,
-                            progress = 10,
-                            isSslError = false,
-                            hasActiveVideo = entry.category == LocalFileCategory.VIDEO,
-                            updatedAt = System.currentTimeMillis()
-                        )
+                    val capability = com.example.localfile.MediaCapabilityDetector.evaluate(entry)
+                    val targetRenderer = forceRenderer ?: capability.recommendedRenderer
+                    if (targetRenderer == com.example.localfile.MediaRendererTarget.NATIVE_MEDIA3) {
+                        _uiState.update {
+                            it.copy(
+                                localViewerState = LocalViewerState(
+                                    uriString = entry.uriString,
+                                    accessResult = result,
+                                    allowLocalHtmlJs = false,
+                                    activeMediaRenderer = com.example.localfile.MediaRendererTarget.NATIVE_MEDIA3,
+                                    mediaNote = capability.reason
+                                )
+                            )
+                        }
+                        openSheet(ActiveSheet.LOCAL_FILE_VIEWER)
+                        showStatus("Playing in Growzer Native Player: ${entry.displayName}")
+                    } else {
+                        // Stream via token-gated virtual HTTPS origin so global allowFileAccess stays false
+                        val session = storageAccessManager.registerMediaSession(entry)
+                        _uiState.update {
+                            it.copy(
+                                localViewerState = LocalViewerState(
+                                    uriString = entry.uriString,
+                                    accessResult = result,
+                                    allowLocalHtmlJs = false,
+                                    activeMediaRenderer = com.example.localfile.MediaRendererTarget.WEBVIEW_HTML5,
+                                    mediaNote = capability.reason
+                                )
+                            )
+                        }
+                        updateTab(targetTabId) {
+                            it.copy(
+                                url = session.playerUrl,
+                                title = entry.displayName,
+                                isLoading = true,
+                                progress = 10,
+                                isSslError = false,
+                                hasActiveVideo = entry.category == LocalFileCategory.VIDEO,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
+                        webViews[targetTabId]?.let { wv ->
+                            vendor.navigate(wv, session.playerUrl)
+                        }
+                        if (_uiState.value.activeSheet == ActiveSheet.LOCAL_FILE_VIEWER) {
+                            closeSheet()
+                        }
+                        showStatus("Playing local ${entry.category.label.lowercase()}: ${entry.displayName}")
                     }
-                    webViews[targetTabId]?.let { wv ->
-                        vendor.navigate(wv, session.playerUrl)
-                    }
-                    if (_uiState.value.activeSheet == ActiveSheet.LOCAL_FILE_VIEWER) {
-                        closeSheet()
-                    }
-                    showStatus("Playing local ${entry.category.label.lowercase()}: ${entry.displayName}")
                 } else {
                     _uiState.update {
                         it.copy(
@@ -1404,6 +1469,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun switchLocalMediaRenderer(target: com.example.localfile.MediaRendererTarget) {
+        val current = _uiState.value.localViewerState ?: return
+        val ready = current.accessResult as? LocalFileAccessResult.Ready ?: return
+        openLocalUri(
+            tabId = _uiState.value.activeTab?.id,
+            rawUri = ready.entry.uriString,
+            sourceHint = ready.entry.sourceType,
+            forceRenderer = target
+        )
+    }
+
     fun openLocalFileFromSaf(uri: Uri) {
         storageAccessManager.takePersistableReadPermission(uri)
         openLocalUri(
@@ -1424,8 +1500,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         try {
             val parsed = Uri.parse(uriString)
             val finalUri = if (parsed.scheme.equals("file", ignoreCase = true)) {
-                val file = File(parsed.path.orEmpty())
-                androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+                val rawPath = parsed.encodedPath ?: parsed.path.orEmpty()
+                val decoded = runCatching {
+                    java.net.URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8")
+                }.getOrDefault(parsed.path.orEmpty())
+                val file = File(decoded).canonicalFile
+                try {
+                    androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+                } catch (_: IllegalArgumentException) {
+                    showStatus("Re-select this file with SAF to share it with external apps")
+                    return
+                }
             } else {
                 parsed
             }

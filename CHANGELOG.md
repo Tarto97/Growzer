@@ -20,14 +20,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added local media playback (MP4, WebM, 3GP, and runtime-dependent MKV/MOV video; MP3, WAV, OGG, M4A, AAC, FLAC, OPUS audio) via a token-gated virtual HTTPS origin (`LocalMediaServerBridge`) with true HTTP `Range` / `206 Partial Content` streaming while keeping global WebView `allowFileAccess` disabled.
 - Added built-in local document viewers (`LocalFileViewerSheet`) for PDF (native `PdfRenderer` with zoom), TXT, CSV (scrollable table + raw toggle), JSON (formatted + raw), XML (formatted + raw), and sandboxed HTML/HTM (JS off by default with opt-in toggle and blocked external/file requests).
 - Added Android Storage Access Framework (`ActivityResultContracts.OpenDocument`) integration with persistable read URI permissions and clear error states for denied, missing, or unsupported files.
+- Added hybrid local media playback combining WebView HTML5 media with an AndroidX Media3 ExoPlayer native fallback (`MediaCapabilityDetector` + `NativeMediaPlayerView`), supporting automatic renderer selection for MKV/MOV/FLAC and unsupported codecs, audio focus management, lifecycle-aware pause/release, playback speed, aspect-ratio toggle, fullscreen controls, and actionable switching between WebView, Native Player, and external apps.
 
 ### Changed
-- Extended `UrlUtils` with `InputScheme` classification (`HTTP`, `HTTPS`, `FILE`, `CONTENT`, `INTERNAL`, `SEARCH`), `isLocalFileUri()`, and `decodeLocalDisplayName()` while preserving existing website and search normalization.
-- Upgraded `DownloadCoordinator` to delegate to `AdvancedDownloadEngine` while maintaining full backward compatibility with existing browser callers and routing DNS through `PrivateDnsManager`.
+- Extended `UrlUtils` with `InputScheme` classification (`HTTP`, `HTTPS`, `FILE`, `CONTENT`, `INTERNAL`, `SEARCH`), `isLocalFileUri()`, `decodeLocalDisplayName()`, and `file:/` handling in `normalizeInput()` while preserving existing website and search normalization.
+- Upgraded `DownloadCoordinator` to delegate to `AdvancedDownloadEngine` while maintaining full backward compatibility with existing browser callers, routing DNS through `PrivateDnsManager`, stripping `Cookie` headers across cross-origin redirects, and aligning the internal fallback downloads folder with `FileProvider` (`filesDir/downloads`).
 - Updated `GrowzerAddressBar` to display a local-file indicator for `file://`, `content://`, and virtual local media sessions.
 - Updated `AndroidManifest.xml` with `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`, and the `dataSync` foreground service declaration (no broad storage permissions requested).
+- Updated `LocalPdfViewer` to open `PdfRenderer` asynchronously on `Dispatchers.IO`, cache rendered pages via a bounded `LruCache`, add Previous/Next page navigation, and use `BoxWithConstraints` for viewport-aware horizontal zoom panning.
+- Updated `DownloadForegroundService` to throttle updates via `NotificationManager.notify()` while active and use `android.R.drawable.stat_sys_download` instead of a PiP pause icon.
 
 ### Fixed
+- Fixed API 24/25 compatibility crashes (`NoClassDefFoundError`) by guarding `java.nio.file.Files.move` behind an API 26 check in `RandomAccessTempStorage` and replacing `java.util.Base64` in `SegmentValidator` with a pure-Kotlin RFC-4648 decoder.
+- Fixed remote-to-local navigation exposure by blocking remote `http`/`https` pages from navigating or redirecting to `file://`, `content://`, or `local-media.growzer.invalid`, and rejecting cross-site `Sec-Fetch-Site` / foreign `Origin` requests on the virtual local media bridge.
+- Fixed dead-end SAF/external error buttons across `LocalPdfViewer`, `LocalTextViewer`, `LocalCsvViewer`, and `LocalHtmlSandboxViewer`, and replaced generic codec/storage errors with actionable recovery actions.
+- Fixed `WebView` memory leak in `LocalHtmlSandboxViewer` via `onRelease` cleanup and restricted intercepted `data:` subresources to `data:image/`.
+- Fixed `openLocalExternally()` crashes when sharing non-`FileProvider` `file://` URIs by decoding paths safely and guiding users to re-select external files via SAF.
+- Fixed `LocalFileResolver` to reject double-encoded/mixed traversal sequences and kernel pseudo-filesystems (`/proc/`, `/sys/`, `/dev/`) and support non-seekable `content://` fallback checks.
+- Fixed `LocalDocumentFormatter` to trim incomplete trailing UTF-8 multibyte bytes on bounded truncation, disable XML `DOCDECL` processing, and escape attribute values when formatting XML.
+- Fixed `AndroidWebViewVendor` to explicitly disable legacy `allowFileAccessFromFileURLs` and `allowUniversalAccessFromFileURLs` alongside `allowFileAccess = false`.
+- Fixed cross-origin `Cookie` leakage on download redirects by tagging origin hosts in `ServerCapabilityDetector` and stripping `Cookie` on host changes in `DownloadCoordinator`.
+- Fixed `DynamicSegmentScheduler` to remove unused temporary allocation during segment reconciliation.
+- Fixed `LocalMediaServerBridge` non-seekable stream skip loop to guard against stalled reads.
+- Fixed `UrlUtils.sanitizeFileName` to strip control characters, `..`, and leading dots.
 - Prevented global WebView file access exposure when opening local media and HTML documents by serving media through a token-gated virtual origin and rendering HTML inside a sandboxed viewer.
 - Prevented stale or incompatible remote bytes from being merged into resumed downloads when a server's `ETag`, `Last-Modified`, or `Content-Length` changes.
 

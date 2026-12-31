@@ -148,4 +148,103 @@ class LocalFileAccessTest {
         assertEquals(512, bounded.bytesRead)
         assertFalse(bounded.content.length > 512)
     }
+
+    @Test
+    fun auditRegressions_traversalPseudoFsUtf8TruncationAndXmlEscaping() {
+        // Double-encoded and mixed traversal + kernel pseudo-fs
+        assertTrue(resolver.resolve("file:///storage/emulated/0/%252e%252e/secret.txt") is LocalFileAccessResult.Denied)
+        assertTrue(resolver.resolve("file:///storage/emulated/0/.%2e/secret.txt") is LocalFileAccessResult.Denied)
+        assertTrue(resolver.resolve("file:///storage/emulated/0/%2e./secret.txt") is LocalFileAccessResult.Denied)
+        assertTrue(resolver.resolve("file:///proc/self/environ") is LocalFileAccessResult.Denied)
+        assertTrue(resolver.resolve("file:///sys/kernel/notes") is LocalFileAccessResult.Denied)
+
+        // Internal fallback downloads dir is allowed, sibling private files stay blocked
+        val internalDownloads = File(context.filesDir, "downloads").apply { mkdirs() }
+        val allowed = File(internalDownloads, "ok.txt").apply { writeText("safe") }
+        assertTrue(resolver.resolve(allowed.toURI().toString()) is LocalFileAccessResult.Ready)
+        allowed.delete()
+
+        // XML attribute escaping prevents malformed output
+        val escaped = LocalDocumentFormatter.formatXml("<item name=\"a&amp;b\" note=\"x&lt;y\">ok</item>")
+        assertTrue(escaped.contains("name=\"a&amp;b\""))
+        assertTrue(escaped.contains("note=\"x&lt;y\""))
+
+        // Bounded UTF-8 truncation trims incomplete trailing multibyte sequences (no U+FFFD)
+        val euro = "€" // 3 UTF-8 bytes
+        val multibyte = ("a" + euro.repeat(10)).toByteArray(Charsets.UTF_8)
+        val cut = LocalDocumentFormatter.readBoundedUtf8(ByteArrayInputStream(multibyte), maxBytes = 5)
+        assertTrue(cut.truncated)
+        assertFalse("Must not emit replacement character on split UTF-8 char", cut.content.contains('\uFFFD'))
+        assertEquals("a€", cut.content)
+    }
+
+    @Test
+    fun mediaCapabilityDetector_recommendsNativeMedia3ForContainerAndUnsupportedCodecs() {
+        val mkv = com.example.localfile.LocalFileEntry(
+            uriString = "content://doc/movie.mkv",
+            displayName = "movie.mkv",
+            mimeType = "video/x-matroska",
+            category = LocalFileCategory.VIDEO,
+            sizeBytes = 1000L,
+            sourceType = com.example.localfile.LocalFileSourceType.SAF_PICKER
+        )
+        assertEquals(
+            com.example.localfile.MediaRendererTarget.NATIVE_MEDIA3,
+            com.example.localfile.MediaCapabilityDetector.evaluate(mkv) { true }.recommendedRenderer
+        )
+
+        val flac = mkv.copy(displayName = "song.flac", mimeType = "audio/flac", category = LocalFileCategory.AUDIO)
+        assertEquals(
+            com.example.localfile.MediaRendererTarget.NATIVE_MEDIA3,
+            com.example.localfile.MediaCapabilityDetector.evaluate(flac) { true }.recommendedRenderer
+        )
+
+        val mp4 = mkv.copy(displayName = "clip.mp4", mimeType = "video/mp4", category = LocalFileCategory.VIDEO)
+        assertEquals(
+            com.example.localfile.MediaRendererTarget.WEBVIEW_HTML5,
+            com.example.localfile.MediaCapabilityDetector.evaluate(mp4) { true }.recommendedRenderer
+        )
+
+        val unknownCodec = mkv.copy(displayName = "clip.custom", mimeType = "video/x-custom", category = LocalFileCategory.VIDEO)
+        assertEquals(
+            com.example.localfile.MediaRendererTarget.NATIVE_MEDIA3,
+            com.example.localfile.MediaCapabilityDetector.evaluate(unknownCodec) { false }.recommendedRenderer
+        )
+    }
+
+    @Test
+    fun mediaBridge_enforcesSecurityHeadersAndExposesNativeFallbackAction() {
+        val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)!!.apply { mkdirs() }
+        val mediaFile = File(downloadsDir, "clip.mp4").apply { writeBytes(ByteArray(128)) }
+        val resolved = resolver.resolve(mediaFile.toURI().toString()) as LocalFileAccessResult.Ready
+        val session = storageManager.registerMediaSession(resolved.entry)
+
+        val crossSiteReq = object : android.webkit.WebResourceRequest {
+            override fun getUrl(): android.net.Uri = android.net.Uri.parse(session.mediaStreamUrl)
+            override fun isForMainFrame(): Boolean = false
+            override fun isRedirect(): Boolean = false
+            override fun hasGesture(): Boolean = false
+            override fun getMethod(): String = "GET"
+            override fun getRequestHeaders(): Map<String, String> = mapOf("Sec-Fetch-Site" to "cross-site")
+        }
+        assertEquals(403, mediaBridge.intercept(crossSiteReq)?.statusCode)
+
+        val playerReq = object : android.webkit.WebResourceRequest {
+            override fun getUrl(): android.net.Uri = android.net.Uri.parse(session.playerUrl)
+            override fun isForMainFrame(): Boolean = true
+            override fun isRedirect(): Boolean = false
+            override fun hasGesture(): Boolean = true
+            override fun getMethod(): String = "GET"
+            override fun getRequestHeaders(): Map<String, String> = mapOf("Sec-Fetch-Site" to "same-origin")
+        }
+        val playerResp = mediaBridge.intercept(playerReq)!!
+        assertEquals(200, playerResp.statusCode)
+        assertEquals("nosniff", playerResp.responseHeaders["X-Content-Type-Options"])
+        assertEquals("DENY", playerResp.responseHeaders["X-Frame-Options"])
+        assertEquals("no-referrer", playerResp.responseHeaders["Referrer-Policy"])
+        val html = playerResp.data.use { String(it.readBytes(), Charsets.UTF_8) }
+        assertTrue(html.contains("growzer-player://native/${session.token}"))
+        assertTrue(html.contains("WebView cannot decode this media format"))
+        mediaFile.delete()
+    }
 }

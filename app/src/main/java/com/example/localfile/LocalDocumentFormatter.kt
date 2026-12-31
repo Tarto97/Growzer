@@ -40,11 +40,36 @@ object LocalDocumentFormatter {
             out.write(buf, 0, read)
             total += read
         }
+        val rawBytes = out.toByteArray()
+        val safeLen = if (truncated) trimIncompleteUtf8Tail(rawBytes) else rawBytes.size
         return ReadTextResult(
-            content = String(out.toByteArray(), StandardCharsets.UTF_8),
+            content = String(rawBytes, 0, safeLen, StandardCharsets.UTF_8),
             truncated = truncated,
             bytesRead = total
         )
+    }
+
+    private fun trimIncompleteUtf8Tail(bytes: ByteArray): Int {
+        var end = bytes.size
+        if (end == 0) return 0
+        // Walk back up to 3 bytes to inspect the lead byte of the final codepoint
+        var idx = end - 1
+        var contCount = 0
+        while (idx >= 0 && contCount < 3 && (bytes[idx].toInt() and 0xC0) == 0x80) {
+            idx--
+            contCount++
+        }
+        if (idx < 0) return end
+        val lead = bytes[idx].toInt() and 0xFF
+        val expectedLen = when {
+            lead and 0x80 == 0 -> 1
+            lead and 0xE0 == 0xC0 -> 2
+            lead and 0xF0 == 0xE0 -> 3
+            lead and 0xF8 == 0xF0 -> 4
+            else -> 1
+        }
+        val actualLen = contCount + 1
+        return if (actualLen < expectedLen) idx else end
     }
 
     fun formatJson(raw: String): String {
@@ -66,6 +91,7 @@ object LocalDocumentFormatter {
         return try {
             val factory = XmlPullParserFactory.newInstance().apply {
                 isNamespaceAware = false
+                runCatching { setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false) }
             }
             val parser = factory.newPullParser()
             parser.setInput(StringReader(raw))
@@ -77,10 +103,15 @@ object LocalDocumentFormatter {
                     XmlPullParser.START_TAG -> {
                         sb.append("  ".repeat(depth)).append('<').append(parser.name)
                         for (i in 0 until parser.attributeCount) {
+                            val escapedVal = parser.getAttributeValue(i)
+                                .replace("&", "&amp;")
+                                .replace("\"", "&quot;")
+                                .replace("<", "&lt;")
+                                .replace(">", "&gt;")
                             sb.append(' ')
                                 .append(parser.getAttributeName(i))
                                 .append("=\"")
-                                .append(parser.getAttributeValue(i))
+                                .append(escapedVal)
                                 .append('"')
                         }
                         sb.append(">\n")

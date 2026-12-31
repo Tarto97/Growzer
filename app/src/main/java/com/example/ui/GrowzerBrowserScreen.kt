@@ -839,6 +839,7 @@ fun GrowzerBrowserScreen(
                         onOpenExternal = { uri, mime -> viewModel.openLocalExternally(uri, mime) },
                         onPickWithSaf = { openDocumentLauncher.launch(arrayOf("*/*")) },
                         onToggleHtmlJs = { enabled -> viewModel.toggleLocalHtmlJs(enabled) },
+                        onSwitchMediaRenderer = { target -> viewModel.switchLocalMediaRenderer(target) },
                         onClose = { viewModel.closeSheet() }
                     )
                 }

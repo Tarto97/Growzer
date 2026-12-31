@@ -534,6 +534,26 @@ class AdvancedDownloadManagerTest {
         assertEquals(null, SegmentValidator.validateRangeResponse(0, 99, 1000, 206, "bytes 0-99/1000", 100, "\"a\"", "\"a\""))
     }
 
+    @Test
+    fun api24SafeBase64AndFileNameSanitization() {
+        // "Growzer" in Base64 -> R3Jvd3plcg== -> hex 47726f777a6572
+        assertEquals("47726f777a6572", SegmentValidator.decodeBase64ToHex("R3Jvd3plcg=="))
+        assertEquals(null, SegmentValidator.decodeBase64ToHex("not!valid"))
+
+        val f = File(tempDir, "md5check.bin").apply { writeBytes("Growzer".toByteArray()) }
+        val md5Bytes = MessageDigest.getInstance("MD5").digest("Growzer".toByteArray())
+        val md5B64 = java.util.Base64.getEncoder().encodeToString(md5Bytes)
+        assertEquals(
+            VerificationStatus.VERIFIED_CHECKSUM,
+            SegmentValidator.verifyChecksumIfAvailable(f, md5B64, "MD5")
+        )
+
+        val cleanName = com.example.core.UrlUtils.sanitizeFileName("..hidden\u0000/file..name.pdf")
+        assertFalse(cleanName.contains(".."))
+        assertFalse(cleanName.contains('\u0000'))
+        assertFalse(cleanName.startsWith('.'))
+    }
+
     private fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 

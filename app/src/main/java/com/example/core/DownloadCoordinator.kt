@@ -38,6 +38,19 @@ class DownloadCoordinator(
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .addNetworkInterceptor { chain ->
+            val req = chain.request()
+            val originHost = req.tag(String::class.java)
+            val cleaned = if (!originHost.isNullOrBlank() &&
+                !req.url.host.equals(originHost, ignoreCase = true) &&
+                req.header("Cookie") != null
+            ) {
+                req.newBuilder().removeHeader("Cookie").build()
+            } else {
+                req
+            }
+            chain.proceed(cleaned)
+        }
         .build()
 
     private val persistence = RoomDownloadPersistence(repository)
@@ -62,7 +75,8 @@ class DownloadCoordinator(
         }
 
     private fun downloadDir(): File {
-        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, "downloads")
         if (!base.exists()) base.mkdirs()
         return base
     }

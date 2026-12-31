@@ -80,27 +80,36 @@ class RandomAccessTempStorage(
             channel?.force(true)
             closeInternal()
             destinationFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
-            try {
-                Files.move(
-                    tempFile.toPath(),
-                    destinationFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: Exception) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 try {
                     Files.move(
                         tempFile.toPath(),
                         destinationFile.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
                     )
+                    return destinationFile
                 } catch (_: Exception) {
-                    if (destinationFile.exists()) destinationFile.delete()
-                    if (!tempFile.renameTo(destinationFile)) {
-                        tempFile.copyTo(destinationFile, overwrite = true)
-                        tempFile.delete()
+                    try {
+                        Files.move(
+                            tempFile.toPath(),
+                            destinationFile.toPath(),
+                            StandardCopyOption.REPLACE_EXISTING
+                        )
+                        return destinationFile
+                    } catch (_: Exception) {
+                        // Fall through to POSIX rename/copy fallback below
                     }
                 }
+            }
+            if (destinationFile.exists()) destinationFile.delete()
+            if (!tempFile.renameTo(destinationFile)) {
+                tempFile.inputStream().use { input ->
+                    destinationFile.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                }
+                tempFile.delete()
             }
             return destinationFile
         }

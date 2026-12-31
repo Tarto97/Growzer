@@ -32,6 +32,19 @@ class LocalMediaServerBridge(
         val url = request.url?.toString() ?: return null
         if (!isVirtualMediaUrl(url)) return null
 
+        val headers = request.requestHeaders.orEmpty()
+        val fetchSite = headers.entries.firstOrNull { it.key.equals("Sec-Fetch-Site", ignoreCase = true) }?.value
+        if (fetchSite.equals("cross-site", ignoreCase = true)) {
+            return forbiddenResponse()
+        }
+        val origin = headers.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
+        if (!origin.isNullOrBlank() &&
+            !origin.equals("null", ignoreCase = true) &&
+            !origin.startsWith("https://${StorageAccessManager.VIRTUAL_MEDIA_HOST}", ignoreCase = true)
+        ) {
+            return forbiddenResponse()
+        }
+
         val path = request.url.path?.trimStart('/') ?: return notFoundResponse()
         val token = path.substringBefore('/')
         val remainder = path.substringAfter('/', "")
@@ -46,14 +59,17 @@ class LocalMediaServerBridge(
                 "OK",
                 mapOf(
                     "Cache-Control" to "no-store",
+                    "X-Content-Type-Options" to "nosniff",
+                    "X-Frame-Options" to "DENY",
+                    "Referrer-Policy" to "no-referrer",
                     "Content-Security-Policy" to "default-src 'none'; media-src https://${StorageAccessManager.VIRTUAL_MEDIA_HOST}; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
                 ),
                 ByteArrayInputStream(html.toByteArray(StandardCharsets.UTF_8))
             )
         }
 
-        val rangeHeader = request.requestHeaders?.entries
-            ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }
+        val rangeHeader = headers.entries
+            .firstOrNull { it.key.equals("Range", ignoreCase = true) }
             ?.value
 
         return serveMediaStream(session.entry, rangeHeader)
@@ -103,7 +119,9 @@ class LocalMediaServerBridge(
                         "Accept-Ranges" to "bytes",
                         "Content-Range" to "bytes $start-$end/$totalSize",
                         "Content-Length" to "$len",
-                        "Cache-Control" to "no-store"
+                        "Cache-Control" to "no-store",
+                        "X-Content-Type-Options" to "nosniff",
+                        "Referrer-Policy" to "no-referrer"
                     ),
                     bounded
                 )
@@ -117,7 +135,9 @@ class LocalMediaServerBridge(
                     mapOf(
                         "Accept-Ranges" to "bytes",
                         "Content-Length" to "$totalSize",
-                        "Cache-Control" to "no-store"
+                        "Cache-Control" to "no-store",
+                        "X-Content-Type-Options" to "nosniff",
+                        "Referrer-Policy" to "no-referrer"
                     ),
                     bounded
                 )
@@ -164,15 +184,20 @@ class LocalMediaServerBridge(
                             fis.channel.position(pos)
                         } catch (_: Exception) {
                             var remaining = pos
+                            var stalled = 0
                             val skipBuf = ByteArray(16 * 1024)
-                            while (remaining > 0L) {
+                            while (remaining > 0L && stalled < 3) {
                                 val skipped = fis.skip(remaining)
                                 if (skipped > 0L) {
                                     remaining -= skipped
+                                    stalled = 0
                                 } else {
                                     val read = fis.read(skipBuf, 0, minOf(skipBuf.size.toLong(), remaining).toInt())
-                                    if (read <= 0) break
-                                    remaining -= read
+                                    if (read < 0) break
+                                    if (read == 0) stalled++ else {
+                                        remaining -= read
+                                        stalled = 0
+                                    }
                                 }
                             }
                         }
@@ -230,8 +255,9 @@ class LocalMediaServerBridge(
         } else {
             ""
         }
+        val safeToken = escapeHtml(session.token)
         val mediaTag = if (isVideo) {
-            """<video id="m" controls playsinline preload="metadata" style="width:100%;max-height:85vh;background:#000;border-radius:10px;"><source src="$safeSrc" type="$safeMime"></video>"""
+            """<video id="m" controls playsinline preload="metadata" style="width:100%;max-height:74vh;background:#000;border-radius:10px;object-fit:contain;"><source src="$safeSrc" type="$safeMime"></video>"""
         } else {
             """<audio id="m" controls preload="metadata" style="width:100%;margin-top:24px;"><source src="$safeSrc" type="$safeMime"></audio>"""
         }
@@ -246,18 +272,28 @@ class LocalMediaServerBridge(
                 body{margin:0;padding:16px;background:#090D12;color:#E6EDF3;font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;justify-content:center;min-height:92vh;box-sizing:border-box}
                 h1{font-size:15px;font-weight:600;margin:0 0 8px 0;word-break:break-word}
                 .meta{font-size:12px;color:#8B949E;margin-bottom:14px}
-                .err{display:none;margin-top:12px;padding:10px 12px;border-radius:8px;background:#3D181C;color:#FF8B94;font-size:13px}
+                .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+                .btn{display:inline-block;padding:10px 14px;border-radius:10px;font-size:13px;font-weight:600;text-decoration:none;border:1px solid #2D3748;color:#E6EDF3;background:#161B22}
+                .btn-primary{background:#2E6F4E;border-color:#3D8B63;color:#FFFFFF}
+                .err{display:none;margin-top:12px;padding:12px 14px;border-radius:10px;background:#3D181C;color:#FFB4BA;font-size:13px;line-height:1.4}
               </style>
             </head>
             <body>
               <h1>$safeTitle</h1>
-              <div class="meta">$safeMime · Local file ${if (codecNote.isNotEmpty()) "· $codecNote" else ""}</div>
+              <div class="meta">$safeMime · WebView HTML5 Player ${if (codecNote.isNotEmpty()) "· $codecNote" else ""}</div>
               $mediaTag
-              <div id="err" class="err">This media codec could not be decoded by the device WebView runtime. You can open the file in an external media player.</div>
+              <div id="err" class="err">WebView cannot decode this media format. Try playing it with Growzer Native Player.</div>
+              <div class="actions">
+                <a class="btn btn-primary" href="growzer-player://native/$safeToken">Play in Growzer Native Player</a>
+                <a class="btn" href="growzer-player://external/$safeToken">Open Externally</a>
+              </div>
               <script>
                 var m = document.getElementById('m');
+                var err = document.getElementById('err');
                 if (m) {
-                  m.addEventListener('error', function(){ document.getElementById('err').style.display='block'; }, true);
+                  m.addEventListener('error', function(){ err.style.display='block'; }, true);
+                  var src = m.querySelector('source');
+                  if (src) src.addEventListener('error', function(){ err.style.display='block'; }, true);
                 }
               </script>
             </body>

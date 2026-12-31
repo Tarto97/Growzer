@@ -48,5 +48,7 @@ data class LocalMediaSession(
 data class LocalViewerState(
     val uriString: String,
     val accessResult: LocalFileAccessResult,
-    val allowLocalHtmlJs: Boolean = false
+    val allowLocalHtmlJs: Boolean = false,
+    val activeMediaRenderer: MediaRendererTarget = MediaRendererTarget.NATIVE_MEDIA3,
+    val mediaNote: String? = null
 )

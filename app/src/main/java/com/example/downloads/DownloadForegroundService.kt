@@ -41,28 +41,7 @@ class DownloadForegroundService : Service() {
         val label = intent?.getStringExtra(EXTRA_LABEL).orEmpty().ifBlank { "Downloading files..." }
         val progress = intent?.getIntExtra(EXTRA_PROGRESS, 0)?.coerceIn(0, 100) ?: 0
 
-        ensureChannel(this)
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            this.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val contentPending = PendingIntent.getActivity(
-            this,
-            0,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_pip_pause)
-            .setContentTitle(if (activeCount == 1) "Growzer Download" else "Growzer · $activeCount downloads")
-            .setContentText(label)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setContentIntent(contentPending)
-            .setProgress(100, progress, progress == 0)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        val notification = buildNotification(this, activeCount, label, progress)
 
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -71,11 +50,18 @@ class DownloadForegroundService : Service() {
         }
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+            isRunning = true
         } catch (_: Exception) {
+            isRunning = false
             // Gracefully avoid crashing if background start restrictions apply on newer OS builds
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        super.onDestroy()
     }
 
     companion object {
@@ -86,6 +72,42 @@ class DownloadForegroundService : Service() {
         private const val EXTRA_ACTIVE_COUNT = "active_count"
         private const val EXTRA_LABEL = "label"
         private const val EXTRA_PROGRESS = "progress"
+        private const val UPDATE_THROTTLE_MS = 750L
+
+        @Volatile
+        private var isRunning: Boolean = false
+
+        @Volatile
+        private var lastUpdateMs: Long = 0L
+
+        private fun buildNotification(
+            context: Context,
+            activeCount: Int,
+            label: String,
+            progress: Int
+        ): android.app.Notification {
+            ensureChannel(context)
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val contentPending = PendingIntent.getActivity(
+                context,
+                0,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle(if (activeCount == 1) "Growzer Download" else "Growzer · $activeCount downloads")
+                .setContentText(label)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setContentIntent(contentPending)
+                .setProgress(100, progress, progress == 0)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+        }
 
         private fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -107,12 +129,26 @@ class DownloadForegroundService : Service() {
         fun updateStatus(context: Context, activeCount: Int, label: String, progressPercent: Int) {
             try {
                 if (activeCount <= 0) {
-                    val stopIntent = Intent(context, DownloadForegroundService::class.java).apply {
-                        action = ACTION_STOP
+                    if (isRunning) {
+                        isRunning = false
+                        val stopIntent = Intent(context, DownloadForegroundService::class.java).apply {
+                            action = ACTION_STOP
+                        }
+                        context.stopService(stopIntent)
                     }
-                    context.stopService(stopIntent)
                     return
                 }
+                val now = System.currentTimeMillis()
+                if (isRunning) {
+                    if (now - lastUpdateMs < UPDATE_THROTTLE_MS) return
+                    lastUpdateMs = now
+                    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    if (nm != null) {
+                        nm.notify(NOTIFICATION_ID, buildNotification(context, activeCount, label, progressPercent.coerceIn(0, 100)))
+                        return
+                    }
+                }
+                lastUpdateMs = now
                 val intent = Intent(context, DownloadForegroundService::class.java).apply {
                     action = ACTION_UPDATE
                     putExtra(EXTRA_ACTIVE_COUNT, activeCount)

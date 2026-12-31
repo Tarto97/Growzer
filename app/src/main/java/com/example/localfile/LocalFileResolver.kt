@@ -65,8 +65,12 @@ class LocalFileResolver(private val context: Context) {
             return LocalFileAccessResult.Denied(uriString, "Access to private application storage is blocked")
         }
 
+        if (isKernelPseudoFs(canonical)) {
+            return LocalFileAccessResult.Denied(uriString, "Access to system pseudo-filesystems is blocked")
+        }
+
         if (!canonical.exists()) {
-            return LocalFileAccessResult.NotFound(uriString, "File does not exist: ${canonical.name}")
+            return LocalFileAccessResult.NotFound(uriString, "File does not exist or was moved: ${canonical.name}")
         }
         if (canonical.isDirectory) {
             return LocalFileAccessResult.Unsupported(uriString, "inode/directory", "Directory listing is not supported; open a specific file")
@@ -74,7 +78,7 @@ class LocalFileResolver(private val context: Context) {
         if (!canonical.canRead()) {
             return LocalFileAccessResult.Denied(
                 uriString,
-                "Permission denied by Android storage. Use the Document Picker (SAF) to authorize this file."
+                "Growzer does not currently have permission to access this file. Select the file again to authorize access."
             )
         }
 
@@ -132,14 +136,18 @@ class LocalFileResolver(private val context: Context) {
                     reason = "Unsupported format ($mime). You can open it with an external app."
                 )
             }
-            // Verify stream/FD access actually succeeds
-            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
-            if (pfd == null) {
-                return LocalFileAccessResult.NotFound(uriString, "Could not open selected document")
-            }
-            pfd.use {
-                if (sizeBytes < 0L && it.statSize >= 0L) {
-                    sizeBytes = it.statSize
+            // Verify read access safely; some virtual/cloud document providers lack seekable PFDs
+            val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+            if (pfd != null) {
+                pfd.use {
+                    if (sizeBytes < 0L && it.statSize >= 0L) {
+                        sizeBytes = it.statSize
+                    }
+                }
+            } else {
+                val streamOk = context.contentResolver.openInputStream(uri)?.use { true } ?: false
+                if (!streamOk) {
+                    return LocalFileAccessResult.NotFound(uriString, "Could not open selected document. It may have been moved or deleted.")
                 }
             }
             LocalFileAccessResult.Ready(
@@ -158,12 +166,15 @@ class LocalFileResolver(private val context: Context) {
         } catch (_: SecurityException) {
             LocalFileAccessResult.Denied(
                 uriString,
-                "Permission denied for this URI. Re-select it using the Document Picker."
+                "Growzer does not currently have permission to access this file. Select the file again to authorize access."
             )
         } catch (_: java.io.FileNotFoundException) {
-            LocalFileAccessResult.NotFound(uriString, "File could not be found")
+            LocalFileAccessResult.NotFound(uriString, "This file could not be found. It may have been deleted or moved.")
         } catch (e: Exception) {
-            LocalFileAccessResult.Denied(uriString, e.message ?: "Unable to access local file")
+            LocalFileAccessResult.Denied(
+                uriString,
+                e.message ?: "Growzer does not currently have permission to access this file. Select the file again to authorize access."
+            )
         }
     }
 
@@ -178,10 +189,22 @@ class LocalFileResolver(private val context: Context) {
         val downloadsDir = runCatching {
             context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.canonicalPath
         }.getOrNull()
+        val internalDownloadsDir = runCatching {
+            File(context.filesDir, "downloads").canonicalPath
+        }.getOrNull()
         val savedPagesDir = runCatching {
             File(context.filesDir, "saved_pages").canonicalPath
         }.getOrNull()
-        return isUnder(canonicalFile, downloadsDir) || isUnder(canonicalFile, savedPagesDir)
+        return isUnder(canonicalFile, downloadsDir) ||
+            isUnder(canonicalFile, internalDownloadsDir) ||
+            isUnder(canonicalFile, savedPagesDir)
+    }
+
+    private fun isKernelPseudoFs(canonicalFile: File): Boolean {
+        val path = canonicalFile.path
+        return path == "/proc" || path.startsWith("/proc/") ||
+            path == "/sys" || path.startsWith("/sys/") ||
+            path == "/dev" || path.startsWith("/dev/")
     }
 
     private fun isUnder(target: File, baseDirPath: String?): Boolean {
@@ -193,12 +216,17 @@ class LocalFileResolver(private val context: Context) {
 
     companion object {
         fun hasPathTraversal(path: String): Boolean {
+            if (path.contains("\\")) return true
+            val normalized = path.lowercase()
+            if (normalized.contains("%2e%2e") ||
+                normalized.contains("%252e") ||
+                normalized.contains("%2e.") ||
+                normalized.contains(".%2e")
+            ) return true
             if (path.contains("..")) {
                 val segments = path.replace('\\', '/').split('/')
                 if (segments.any { it == ".." }) return true
             }
-            if (path.contains("%2e%2e", ignoreCase = true)) return true
-            if (path.contains("\\")) return true
             return false
         }
     }

@@ -3,7 +3,6 @@ package com.example.downloads
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
-import java.util.Base64
 
 /**
  * Validates HTTP Range / Content-Range responses, remote resource identity (ETag/Last-Modified/size),
@@ -115,8 +114,8 @@ object SegmentValidator {
                 else -> algorithm
             }
             val expectedNormalized = if (normalizedAlgo == "MD5" && !expectedChecksum.matches(Regex("^[0-9a-fA-F]{32}$"))) {
-                // Handle Base64-encoded Content-MD5 headers
-                Base64.getDecoder().decode(expectedChecksum.trim()).joinToString("") { "%02x".format(it) }
+                // Handle Base64-encoded Content-MD5 headers on API 24+ and pure JVM tests
+                decodeBase64ToHex(expectedChecksum.trim()) ?: return VerificationStatus.FAILED
             } else {
                 expectedChecksum.trim().lowercase()
             }
@@ -151,10 +150,8 @@ object SegmentValidator {
                     val algo = part.substring(0, eq).trim()
                     val raw = part.substring(eq + 1).trim()
                     if (algo.equals("SHA-256", ignoreCase = true)) {
-                        runCatching {
-                            val hex = Base64.getDecoder().decode(raw).joinToString("") { "%02x".format(it) }
-                            return hex to "SHA-256"
-                        }
+                        val hex = decodeBase64ToHex(raw)
+                        if (hex != null) return hex to "SHA-256"
                     }
                 }
             }
@@ -163,6 +160,44 @@ object SegmentValidator {
             return contentMd5Header.trim() to "MD5"
         }
         return null
+    }
+
+    /**
+     * Pure-Kotlin RFC-4648 Base64 decoder -> lowercase hex string.
+     * Avoids java.util.Base64 (API 26+) crashes on Android 7.0/7.1 (minSdk 24)
+     * and works identically in pure JVM unit tests.
+     */
+    internal fun decodeBase64ToHex(input: String): String? {
+        val cleaned = input.filterNot { it.isWhitespace() }
+        if (cleaned.isEmpty() || cleaned.length % 4 != 0) return null
+        val table = IntArray(128) { -1 }
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        alphabet.forEachIndexed { idx, ch -> table[ch.code] = idx }
+        val out = ArrayList<Byte>((cleaned.length * 3) / 4)
+        var i = 0
+        while (i < cleaned.length) {
+            val c0 = cleaned[i].code
+            val c1 = cleaned[i + 1].code
+            val c2ch = cleaned[i + 2]
+            val c3ch = cleaned[i + 3]
+            if (c0 >= 128 || c1 >= 128) return null
+            val v0 = table[c0]
+            val v1 = table[c1]
+            if (v0 < 0 || v1 < 0) return null
+            val v2 = if (c2ch == '=') -2 else if (c2ch.code < 128) table[c2ch.code] else return null
+            val v3 = if (c3ch == '=') -2 else if (c3ch.code < 128) table[c3ch.code] else return null
+            if (v2 == -1 || v3 == -1) return null
+            if (v2 == -2 && v3 != -2) return null
+            out.add((((v0 shl 2) or (v1 shr 4)) and 0xFF).toByte())
+            if (v2 != -2) {
+                out.add((((v1 and 0x0F) shl 4) or (v2 shr 2) and 0xFF).toByte())
+                if (v3 != -2) {
+                    out.add((((v2 and 0x03) shl 6) or v3 and 0xFF).toByte())
+                }
+            }
+            i += 4
+        }
+        return out.joinToString("") { "%02x".format(it) }
     }
 
     private fun normalizeEtag(etag: String): String =

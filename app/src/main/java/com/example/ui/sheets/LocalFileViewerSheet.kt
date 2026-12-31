@@ -87,16 +87,48 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 
+import android.util.LruCache
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.localfile.MediaRendererTarget
+import com.example.localfile.NativeMediaPlayerView
+import kotlinx.coroutines.launch
+
 @Composable
 fun LocalFileViewerSheet(
     viewerState: LocalViewerState,
     onOpenExternal: (String, String) -> Unit,
     onPickWithSaf: () -> Unit,
     onToggleHtmlJs: (Boolean) -> Unit,
+    onSwitchMediaRenderer: (MediaRendererTarget) -> Unit = {},
     onClose: () -> Unit
 ) {
     val colors = GrowzerThemeTokens.colors
+    var isMediaFullscreen by remember(viewerState.uriString) { mutableStateOf(false) }
     val result = viewerState.accessResult
+    val isNativeMediaActive = result is LocalFileAccessResult.Ready &&
+        (result.entry.category == LocalFileCategory.VIDEO || result.entry.category == LocalFileCategory.AUDIO) &&
+        viewerState.activeMediaRenderer == MediaRendererTarget.NATIVE_MEDIA3
+
+    if (isNativeMediaActive && isMediaFullscreen && result is LocalFileAccessResult.Ready) {
+        NativeMediaPlayerView(
+            entry = result.entry,
+            isFullscreen = true,
+            onToggleFullscreen = { isMediaFullscreen = false },
+            onSwitchToWebView = {
+                isMediaFullscreen = false
+                onSwitchMediaRenderer(MediaRendererTarget.WEBVIEW_HTML5)
+            },
+            onOpenExternal = { onOpenExternal(result.entry.uriString, result.entry.mimeType) },
+            onPickWithSaf = onPickWithSaf,
+            modifier = Modifier.fillMaxSize()
+        )
+        return
+    }
     val title = when (result) {
         is LocalFileAccessResult.Ready -> result.entry.displayName
         else -> UrlUtils.decodeLocalDisplayName(viewerState.uriString).ifBlank { "Local File" }
@@ -148,23 +180,63 @@ fun LocalFileViewerSheet(
             is LocalFileAccessResult.Ready -> {
                 val entry = result.entry
                 when (entry.category) {
-                    LocalFileCategory.PDF -> LocalPdfViewer(entry)
-                    LocalFileCategory.TEXT -> LocalTextViewer(entry, mode = TextViewerMode.PLAIN)
-                    LocalFileCategory.JSON -> LocalTextViewer(entry, mode = TextViewerMode.JSON)
-                    LocalFileCategory.XML -> LocalTextViewer(entry, mode = TextViewerMode.XML)
-                    LocalFileCategory.CSV -> LocalCsvViewer(entry)
-                    LocalFileCategory.HTML -> LocalHtmlSandboxViewer(
+                    LocalFileCategory.PDF -> LocalPdfViewer(
                         entry = entry,
-                        allowJs = viewerState.allowLocalHtmlJs,
-                        onToggleJs = onToggleHtmlJs
-                    )
-                    LocalFileCategory.VIDEO, LocalFileCategory.AUDIO -> LocalFileErrorView(
-                        title = "Playing in Browser Viewport",
-                        message = "Close this sheet to view ${entry.displayName} in Growzer's HTML5 media player, or open it externally.",
-                        uri = entry.uriString,
                         onPickWithSaf = onPickWithSaf,
                         onOpenExternal = { onOpenExternal(entry.uriString, entry.mimeType) }
                     )
+                    LocalFileCategory.TEXT -> LocalTextViewer(
+                        entry = entry,
+                        mode = TextViewerMode.PLAIN,
+                        onPickWithSaf = onPickWithSaf,
+                        onOpenExternal = { onOpenExternal(entry.uriString, entry.mimeType) }
+                    )
+                    LocalFileCategory.JSON -> LocalTextViewer(
+                        entry = entry,
+                        mode = TextViewerMode.JSON,
+                        onPickWithSaf = onPickWithSaf,
+                        onOpenExternal = { onOpenExternal(entry.uriString, entry.mimeType) }
+                    )
+                    LocalFileCategory.XML -> LocalTextViewer(
+                        entry = entry,
+                        mode = TextViewerMode.XML,
+                        onPickWithSaf = onPickWithSaf,
+                        onOpenExternal = { onOpenExternal(entry.uriString, entry.mimeType) }
+                    )
+                    LocalFileCategory.CSV -> LocalCsvViewer(
+                        entry = entry,
+                        onPickWithSaf = onPickWithSaf,
+                        onOpenExternal = { onOpenExternal(entry.uriString, entry.mimeType) }
+                    )
+                    LocalFileCategory.HTML -> LocalHtmlSandboxViewer(
+                        entry = entry,
+                        allowJs = viewerState.allowLocalHtmlJs,
+                        onToggleJs = onToggleHtmlJs,
+                        onPickWithSaf = onPickWithSaf,
+                        onOpenExternal = { onOpenExternal(entry.uriString, entry.mimeType) }
+                    )
+                    LocalFileCategory.VIDEO, LocalFileCategory.AUDIO -> {
+                        if (viewerState.activeMediaRenderer == MediaRendererTarget.NATIVE_MEDIA3) {
+                            NativeMediaPlayerView(
+                                entry = entry,
+                                isFullscreen = isMediaFullscreen,
+                                onToggleFullscreen = { isMediaFullscreen = !isMediaFullscreen },
+                                onSwitchToWebView = { onSwitchMediaRenderer(MediaRendererTarget.WEBVIEW_HTML5) },
+                                onOpenExternal = { onOpenExternal(entry.uriString, entry.mimeType) },
+                                onPickWithSaf = onPickWithSaf
+                            )
+                        } else {
+                            LocalFileErrorView(
+                                title = "Playing in WebView Viewport",
+                                message = "WebView HTML5 player is active for ${entry.displayName}. If decoding fails, switch to Growzer Native Player (Media3).",
+                                uri = entry.uriString,
+                                onPickWithSaf = onPickWithSaf,
+                                onOpenExternal = { onOpenExternal(entry.uriString, entry.mimeType) },
+                                primaryActionLabel = "Native Player (Media3)",
+                                onPrimaryAction = { onSwitchMediaRenderer(MediaRendererTarget.NATIVE_MEDIA3) }
+                            )
+                        }
+                    }
                     LocalFileCategory.UNSUPPORTED -> LocalFileErrorView(
                         title = "Unsupported Format",
                         message = "No built-in viewer for ${entry.mimeType}.",
@@ -184,7 +256,9 @@ private fun LocalFileErrorView(
     message: String,
     uri: String,
     onPickWithSaf: () -> Unit,
-    onOpenExternal: (() -> Unit)?
+    onOpenExternal: (() -> Unit)?,
+    primaryActionLabel: String = "Choose File (SAF)",
+    onPrimaryAction: (() -> Unit)? = null
 ) {
     val colors = GrowzerThemeTokens.colors
     Column(
@@ -214,8 +288,8 @@ private fun LocalFileErrorView(
         )
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = onPickWithSaf) {
-                Text("Choose File (SAF)")
+            Button(onClick = onPrimaryAction ?: onPickWithSaf) {
+                Text(primaryActionLabel)
             }
             if (onOpenExternal != null) {
                 OutlinedButton(onClick = onOpenExternal) {
@@ -227,31 +301,68 @@ private fun LocalFileErrorView(
 }
 
 @Composable
-private fun LocalPdfViewer(entry: LocalFileEntry) {
+private fun LocalPdfViewer(
+    entry: LocalFileEntry,
+    onPickWithSaf: () -> Unit,
+    onOpenExternal: () -> Unit
+) {
     val context = LocalContext.current
     val colors = GrowzerThemeTokens.colors
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var rendererHolder by remember(entry.uriString) { mutableStateOf<PdfSession?>(null) }
     var errorMsg by remember(entry.uriString) { mutableStateOf<String?>(null) }
     var zoom by remember { mutableFloatStateOf(1f) }
     val hScroll = rememberScrollState()
 
-    DisposableEffect(entry.uriString) {
-        var session: PdfSession? = null
-        try {
-            val pfd = openPfd(context, entry)
-            if (pfd != null) {
-                session = PdfSession(pfd, PdfRenderer(pfd))
-                rendererHolder = session
-            } else {
-                errorMsg = "Could not open PDF file descriptor."
-            }
-        } catch (e: Exception) {
-            errorMsg = e.message ?: "Unable to render PDF document."
+    val bitmapCache = remember(entry.uriString) {
+        val maxKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 8L).toInt().coerceIn(4 * 1024, 24 * 1024)
+        object : LruCache<String, Bitmap>(maxKb) {
+            override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
         }
+    }
+
+    LaunchedEffect(entry.uriString) {
+        errorMsg = null
+        val opened = withContext(Dispatchers.IO) {
+            try {
+                val pfd = openPfd(context, entry)
+                    ?: return@withContext Result.failure<PdfSession>(
+                        SecurityException("Growzer does not currently have permission to access this file. Select the file again to authorize access.")
+                    )
+                val renderer = try {
+                    PdfRenderer(pfd)
+                } catch (e: Exception) {
+                    runCatching { pfd.close() }
+                    return@withContext Result.failure<PdfSession>(e)
+                }
+                Result.success(PdfSession(pfd, renderer))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+        opened.onSuccess { session ->
+            rendererHolder = session
+        }.onFailure { err ->
+            errorMsg = when (err) {
+                is SecurityException -> "Growzer does not currently have permission to access this file. Select the file again to authorize access."
+                is java.io.FileNotFoundException -> "This PDF file could not be found. It may have been deleted or moved."
+                else -> err.message ?: "Unable to render PDF document."
+            }
+        }
+    }
+
+    DisposableEffect(entry.uriString) {
         onDispose {
-            runCatching { session?.renderer?.close() }
-            runCatching { session?.pfd?.close() }
+            val s = rendererHolder
             rendererHolder = null
+            bitmapCache.evictAll()
+            if (s != null) {
+                synchronized(s.lock) {
+                    runCatching { s.renderer.close() }
+                    runCatching { s.pfd.close() }
+                }
+            }
         }
     }
 
@@ -261,26 +372,48 @@ private fun LocalPdfViewer(entry: LocalFileEntry) {
             title = "PDF Render Error",
             message = errorMsg.orEmpty(),
             uri = entry.uriString,
-            onPickWithSaf = {},
-            onOpenExternal = null
+            onPickWithSaf = onPickWithSaf,
+            onOpenExternal = onOpenExternal
         )
         session == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = colors.accent)
         }
         else -> {
+            val pageCount = session.renderer.pageCount
+            val currentPage by remember {
+                derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, pageCount.coerceAtLeast(1)) }
+            }
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
                 ) {
-                    Text(
-                        text = "${session.renderer.pageCount} page${if (session.renderer.pageCount == 1) "" else "s"} · ${(zoom * 100).toInt()}%",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                        color = colors.textSecondary
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            enabled = currentPage > 1,
+                            onClick = {
+                                scope.launch { listState.animateScrollToItem((currentPage - 2).coerceAtLeast(0)) }
+                            }
+                        ) {
+                            Icon(Icons.Outlined.ChevronLeft, contentDescription = "Previous page", tint = colors.textSecondary)
+                        }
+                        Text(
+                            text = "Page $currentPage/$pageCount · ${(zoom * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                            color = colors.textSecondary
+                        )
+                        IconButton(
+                            enabled = currentPage < pageCount,
+                            onClick = {
+                                scope.launch { listState.animateScrollToItem(currentPage.coerceAtMost((pageCount - 1).coerceAtLeast(0))) }
+                            }
+                        ) {
+                            Icon(Icons.Outlined.ChevronRight, contentDescription = "Next page", tint = colors.textSecondary)
+                        }
+                    }
                     Row {
                         IconButton(onClick = { zoom = (zoom - 0.25f).coerceAtLeast(1f) }) {
                             Icon(Icons.Outlined.ZoomOut, contentDescription = "Zoom out", tint = colors.textSecondary)
@@ -290,15 +423,31 @@ private fun LocalPdfViewer(entry: LocalFileEntry) {
                         }
                     }
                 }
-                LazyColumn(
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .let { if (zoom > 1.01f) it.horizontalScroll(hScroll) else it }
-                ) {
-                    items(session.renderer.pageCount) { pageIndex ->
-                        PdfPageCard(session = session, pageIndex = pageIndex, zoom = zoom)
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val pageWidth = maxWidth * zoom
+                    val innerModifier = if (zoom > 1.01f) {
+                        Modifier
+                            .fillMaxSize()
+                            .horizontalScroll(hScroll)
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                    Box(modifier = innerModifier) {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = if (zoom > 1.01f) Modifier.width(pageWidth) else Modifier.fillMaxSize()
+                        ) {
+                            items(pageCount) { pageIndex ->
+                                PdfPageCard(
+                                    session = session,
+                                    pageIndex = pageIndex,
+                                    zoom = zoom,
+                                    bitmapCache = bitmapCache
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -311,19 +460,32 @@ private class PdfSession(val pfd: ParcelFileDescriptor, val renderer: PdfRendere
 }
 
 @Composable
-private fun PdfPageCard(session: PdfSession, pageIndex: Int, zoom: Float) {
-    var bitmap by remember(session, pageIndex, zoom) { mutableStateOf<Bitmap?>(null) }
+private fun PdfPageCard(
+    session: PdfSession,
+    pageIndex: Int,
+    zoom: Float,
+    bitmapCache: LruCache<String, Bitmap>
+) {
+    val zoomBucket = (zoom * 100).toInt()
+    val cacheKey = "${pageIndex}_$zoomBucket"
+    var bitmap by remember(session, cacheKey) { mutableStateOf<Bitmap?>(bitmapCache.get(cacheKey)) }
     var aspect by remember(session, pageIndex) { mutableFloatStateOf(0.75f) }
 
-    LaunchedEffect(session, pageIndex, zoom) {
+    LaunchedEffect(session, cacheKey) {
+        val cached = bitmapCache.get(cacheKey)
+        if (cached != null && !cached.isRecycled) {
+            bitmap = cached
+            if (cached.height > 0) aspect = cached.width.toFloat() / cached.height.toFloat()
+            return@LaunchedEffect
+        }
         val rendered = withContext(Dispatchers.IO) {
             synchronized(session.lock) {
                 runCatching {
                     session.renderer.openPage(pageIndex).use { page ->
-                        val baseW = 1080
-                        val targetW = (baseW * zoom).toInt().coerceIn(720, 2200)
+                        val baseW = 960
+                        val targetW = (baseW * zoom).toInt().coerceIn(640, 2000)
                         val ratio = page.width.toFloat() / page.height.coerceAtLeast(1).toFloat()
-                        val targetH = (targetW / ratio).toInt().coerceIn(300, 3400)
+                        val targetH = (targetW / ratio).toInt().coerceIn(300, 3200)
                         val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         bmp.eraseColor(android.graphics.Color.WHITE)
                         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -333,6 +495,7 @@ private fun PdfPageCard(session: PdfSession, pageIndex: Int, zoom: Float) {
             }
         }
         if (rendered != null) {
+            bitmapCache.put(cacheKey, rendered.first)
             bitmap = rendered.first
             aspect = rendered.second
         }
@@ -342,14 +505,10 @@ private fun PdfPageCard(session: PdfSession, pageIndex: Int, zoom: Float) {
         color = Color.White,
         shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, GrowzerThemeTokens.colors.border),
-        modifier = if (zoom > 1.01f) {
-            Modifier.width((360 * zoom).dp)
-        } else {
-            Modifier.fillMaxWidth()
-        }
+        modifier = Modifier.fillMaxWidth()
     ) {
         val bmp = bitmap
-        if (bmp != null) {
+        if (bmp != null && !bmp.isRecycled) {
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = "PDF page ${pageIndex + 1}",
@@ -374,7 +533,12 @@ private fun PdfPageCard(session: PdfSession, pageIndex: Int, zoom: Float) {
 private enum class TextViewerMode { PLAIN, JSON, XML }
 
 @Composable
-private fun LocalTextViewer(entry: LocalFileEntry, mode: TextViewerMode) {
+private fun LocalTextViewer(
+    entry: LocalFileEntry,
+    mode: TextViewerMode,
+    onPickWithSaf: () -> Unit,
+    onOpenExternal: () -> Unit
+) {
     val context = LocalContext.current
     val colors = GrowzerThemeTokens.colors
     var rawText by remember(entry.uriString) { mutableStateOf<String?>(null) }
@@ -391,6 +555,8 @@ private fun LocalTextViewer(entry: LocalFileEntry, mode: TextViewerMode) {
                     rawText = read.content
                     truncated = read.truncated
                 } ?: run { errorMsg = "Unable to open file stream." }
+            } catch (_: SecurityException) {
+                errorMsg = "Growzer does not currently have permission to access this file. Select the file again to authorize access."
             } catch (e: Exception) {
                 errorMsg = e.message ?: "Failed to read document."
             }
@@ -408,7 +574,7 @@ private fun LocalTextViewer(entry: LocalFileEntry, mode: TextViewerMode) {
     }
 
     when {
-        errorMsg != null -> LocalFileErrorView("Read Error", errorMsg.orEmpty(), entry.uriString, {}, null)
+        errorMsg != null -> LocalFileErrorView("Read Error", errorMsg.orEmpty(), entry.uriString, onPickWithSaf, onOpenExternal)
         rawText == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = colors.accent)
         }
@@ -462,7 +628,11 @@ private fun LocalTextViewer(entry: LocalFileEntry, mode: TextViewerMode) {
 }
 
 @Composable
-private fun LocalCsvViewer(entry: LocalFileEntry) {
+private fun LocalCsvViewer(
+    entry: LocalFileEntry,
+    onPickWithSaf: () -> Unit,
+    onOpenExternal: () -> Unit
+) {
     val context = LocalContext.current
     val colors = GrowzerThemeTokens.colors
     var rawText by remember(entry.uriString) { mutableStateOf<String?>(null) }
@@ -478,6 +648,8 @@ private fun LocalCsvViewer(entry: LocalFileEntry) {
                     rawText = read.content
                     truncated = read.truncated
                 } ?: run { errorMsg = "Unable to open CSV file." }
+            } catch (_: SecurityException) {
+                errorMsg = "Growzer does not currently have permission to access this file. Select the file again to authorize access."
             } catch (e: Exception) {
                 errorMsg = e.message ?: "Failed to read CSV file."
             }
@@ -489,7 +661,7 @@ private fun LocalCsvViewer(entry: LocalFileEntry) {
     }
 
     when {
-        errorMsg != null -> LocalFileErrorView("CSV Error", errorMsg.orEmpty(), entry.uriString, {}, null)
+        errorMsg != null -> LocalFileErrorView("CSV Error", errorMsg.orEmpty(), entry.uriString, onPickWithSaf, onOpenExternal)
         rawText == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = colors.accent)
         }
@@ -579,7 +751,9 @@ private fun LocalCsvViewer(entry: LocalFileEntry) {
 private fun LocalHtmlSandboxViewer(
     entry: LocalFileEntry,
     allowJs: Boolean,
-    onToggleJs: (Boolean) -> Unit
+    onToggleJs: (Boolean) -> Unit,
+    onPickWithSaf: () -> Unit,
+    onOpenExternal: () -> Unit
 ) {
     val context = LocalContext.current
     val colors = GrowzerThemeTokens.colors
@@ -592,6 +766,8 @@ private fun LocalHtmlSandboxViewer(
                 openInputStream(context, entry)?.use { input ->
                     htmlContent = LocalDocumentFormatter.readBoundedUtf8(input, maxBytes = 2 * 1024 * 1024).content
                 } ?: run { errorMsg = "Unable to open HTML file." }
+            } catch (_: SecurityException) {
+                errorMsg = "Growzer does not currently have permission to access this file. Select the file again to authorize access."
             } catch (e: Exception) {
                 errorMsg = e.message ?: "Failed to read HTML file."
             }
@@ -599,7 +775,7 @@ private fun LocalHtmlSandboxViewer(
     }
 
     when {
-        errorMsg != null -> LocalFileErrorView("HTML Error", errorMsg.orEmpty(), entry.uriString, {}, null)
+        errorMsg != null -> LocalFileErrorView("HTML Error", errorMsg.orEmpty(), entry.uriString, onPickWithSaf, onOpenExternal)
         htmlContent == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = colors.accent)
         }
@@ -651,7 +827,7 @@ private fun LocalHtmlSandboxViewer(
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
                                 val reqUrl = request?.url?.toString().orEmpty()
-                                return if (reqUrl.startsWith("data:", true)) null
+                                return if (reqUrl.startsWith("data:image/", true)) null
                                 else WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
                             }
 
@@ -674,6 +850,13 @@ private fun LocalHtmlSandboxViewer(
                             "UTF-8",
                             null
                         )
+                    }
+                },
+                onRelease = { wv ->
+                    runCatching {
+                        wv.stopLoading()
+                        wv.loadUrl("about:blank")
+                        wv.destroy()
                     }
                 },
                 modifier = Modifier.fillMaxSize()

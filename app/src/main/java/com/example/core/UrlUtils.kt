@@ -19,6 +19,7 @@ object UrlUtils {
         if (trimmed.startsWith("https://", ignoreCase = true) ||
             trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("file://", ignoreCase = true) ||
+            trimmed.startsWith("file:/", ignoreCase = true) ||
             trimmed.startsWith("content://", ignoreCase = true) ||
             trimmed.startsWith("data:", ignoreCase = true)
         ) {
@@ -129,7 +130,12 @@ object UrlUtils {
     }
 
     fun sanitizeFileName(name: String): String {
-        return name.replace(Regex("""[\\/:*?"<>|]"""), "_").take(120).ifBlank { "download.bin" }
+        val cleaned = name
+            .replace(Regex("""[\u0000-\u001F\u007F\\/:*?"<>|]"""), "_")
+            .replace("..", "_")
+            .trim()
+            .trimStart('.')
+        return cleaned.take(120).ifBlank { "download.bin" }
     }
 
     fun formatBytes(bytes: Long): String {

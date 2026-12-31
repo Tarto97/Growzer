@@ -136,6 +136,10 @@ class ServerCapabilityDetector(private val client: OkHttpClient) {
 
     companion object {
         fun applyHeaders(builder: Request.Builder, options: DownloadRequestOptions): Request.Builder {
+            val originHost = runCatching { java.net.URI(options.url).host }.getOrNull()
+            if (!originHost.isNullOrBlank()) {
+                builder.tag(String::class.java, originHost)
+            }
             if (!options.userAgent.isNullOrBlank()) builder.header("User-Agent", options.userAgent)
             if (!options.cookieHeader.isNullOrBlank()) builder.header("Cookie", options.cookieHeader)
             if (!options.referer.isNullOrBlank()) builder.header("Referer", options.referer)

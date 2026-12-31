@@ -132,7 +132,6 @@ object DynamicSegmentScheduler {
 
         val now = System.currentTimeMillis()
         val validCompleted = mutableListOf<LongRange>()
-        val keptIncomplete = mutableListOf<SegmentState>()
 
         existingSegments
             .sortedBy { it.startOffset }
@@ -152,17 +151,9 @@ object DynamicSegmentScheduler {
                 if (safeCommitted == seg.totalLength && seg.status == SegmentStatus.COMPLETED) {
                     validCompleted.add(seg.startOffset..seg.endOffset)
                 } else if (safeCommitted > 0L) {
-                    // Preserve safely written prefix of an interrupted segment
+                    // Preserve safely written prefix of an interrupted segment; remaining gap is rebuilt below
                     val prefixEnd = seg.startOffset + safeCommitted - 1L
                     validCompleted.add(seg.startOffset..prefixEnd)
-                    keptIncomplete.add(
-                        seg.copy(
-                            startOffset = prefixEnd + 1L,
-                            committedBytes = 0L,
-                            status = SegmentStatus.PENDING,
-                            updatedAt = now
-                        )
-                    )
                 }
             }
 

@@ -71,6 +71,10 @@ class AndroidWebViewVendor : BrowserVendor {
                     // Security hardening: block file/content exfiltration from web content
                     allowFileAccess = false
                     allowContentAccess = true
+                    @Suppress("DEPRECATION")
+                    allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    allowUniversalAccessFromFileURLs = false
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         safeBrowsingEnabled = true
                     }
