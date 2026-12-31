@@ -19,6 +19,7 @@ import android.print.PrintManager
 import android.speech.tts.TextToSpeech
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
@@ -1258,49 +1259,58 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeTab(tabId: String) {
-        val state = _uiState.value
-        val tabToClose = state.tabs.firstOrNull { it.id == tabId } ?: return
+        var closeResult: TabOrganization.TabCloseResult? = null
+        _uiState.update { state ->
+            val result = TabOrganization.closeTabWithSmartSelection(
+                allTabs = state.tabs,
+                activeTabId = state.activeTabId,
+                closingTabId = tabId,
+                createFallbackHomeTab = { isPrivate ->
+                    BrowserTab(url = GROWZER_HOME_URL, isPrivate = isPrivate)
+                }
+            )
+            closeResult = result
+            val closed = result.closedTab ?: return@update state
+            val nextClosed = if (!closed.isPrivate) {
+                (listOf(closed.copy(hasActiveVideo = false, isPlayingVideo = false)) + state.closedTabsStack).take(15)
+            } else {
+                state.closedTabsStack
+            }
+            state.copy(
+                tabs = result.tabs,
+                activeTabId = result.activeTabId,
+                closedTabsStack = nextClosed,
+                findInPage = if (result.activeTabChanged) FindInPageState() else state.findInPage,
+                isElementPickerActive = if (result.activeTabChanged) false else state.isElementPickerActive,
+                sslPrompt = if (result.activeTabChanged) null else state.sslPrompt,
+                isAddressBarFocused = if (result.activeTabChanged) false else state.isAddressBarFocused
+            )
+        }
+
+        val result = closeResult ?: return
+        if (result.closedTab == null) return
+
+        // Only tear down fullscreen video / PiP if the explicitly closed tab owns that session
         if (customVideoTabId == tabId) {
             exitCustomVideoFullscreenInternal(invokeCallback = true)
         }
-        if (state.pipState.tabId == tabId) {
+        if (_uiState.value.pipState.tabId == tabId) {
             clearPipVideoState()
         }
-        webViews.remove(tabId)?.let { vendor.destroyView(it) }
+
+        // Detach and destroy the closed tab's WebView AFTER activeTabId has moved off it
+        webViews.remove(tabId)?.let { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            vendor.destroyView(wv)
+        }
         userscriptEngine.removeTab(tabId)
         popupEngine.clearTab(tabId)
         pendingSslHandlers.remove(tabId)?.cancel()
 
-        val remaining = state.tabs.filterNot { it.id == tabId }
-        val nextClosed = if (!tabToClose.isPrivate) {
-            (listOf(tabToClose.copy(hasActiveVideo = false, isPlayingVideo = false)) + state.closedTabsStack).take(15)
-        } else {
-            // Wipe cookies/cache when last private tab closes
-            if (remaining.none { it.isPrivate }) {
-                vendor.clearCookies()
-                vendor.clearCache(null, includeDiskFiles = false)
-            }
-            state.closedTabsStack
-        }
-
-        if (remaining.isEmpty()) {
-            val fresh = BrowserTab(url = GROWZER_HOME_URL)
-            _uiState.update {
-                it.copy(
-                    tabs = listOf(fresh),
-                    activeTabId = fresh.id,
-                    closedTabsStack = nextClosed
-                )
-            }
-        } else {
-            val nextActive = if (state.activeTabId == tabId) remaining.last().id else state.activeTabId
-            _uiState.update {
-                it.copy(
-                    tabs = remaining,
-                    activeTabId = nextActive,
-                    closedTabsStack = nextClosed
-                )
-            }
+        // Wipe cookies/cache when the last Incognito tab closes
+        if (result.clearedLastPrivateTab) {
+            vendor.clearCookies()
+            vendor.clearCache(null, includeDiskFiles = false)
         }
         persistTabs()
     }
@@ -1322,27 +1332,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeAllPrivateTabs() {
-        val state = _uiState.value
-        state.tabs.filter { it.isPrivate }.forEach { tab ->
-            if (customVideoTabId == tab.id) {
+        var closedPrivateIds: List<String> = emptyList()
+        var activeTabChanged = false
+        _uiState.update { state ->
+            closedPrivateIds = state.tabs.filter { it.isPrivate }.map { it.id }
+            val (nextTabs, nextActive) = TabOrganization.closeAllPrivateTabsWithSmartSelection(
+                allTabs = state.tabs,
+                activeTabId = state.activeTabId
+            )
+            activeTabChanged = nextActive != state.activeTabId
+            state.copy(
+                tabs = nextTabs,
+                activeTabId = nextActive,
+                findInPage = if (activeTabChanged) FindInPageState() else state.findInPage,
+                isElementPickerActive = if (activeTabChanged) false else state.isElementPickerActive,
+                sslPrompt = if (activeTabChanged) null else state.sslPrompt,
+                isAddressBarFocused = if (activeTabChanged) false else state.isAddressBarFocused
+            )
+        }
+
+        closedPrivateIds.forEach { tabId ->
+            if (customVideoTabId == tabId) {
                 exitCustomVideoFullscreenInternal(invokeCallback = true)
             }
-            if (_uiState.value.pipState.tabId == tab.id) {
+            if (_uiState.value.pipState.tabId == tabId) {
                 clearPipVideoState()
             }
-            webViews.remove(tab.id)?.let { vendor.destroyView(it) }
-            userscriptEngine.removeTab(tab.id)
-            popupEngine.clearTab(tab.id)
+            webViews.remove(tabId)?.let { wv ->
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                vendor.destroyView(wv)
+            }
+            userscriptEngine.removeTab(tabId)
+            popupEngine.clearTab(tabId)
+            pendingSslHandlers.remove(tabId)?.cancel()
         }
         vendor.clearCookies()
-        val remaining = state.tabs.filterNot { it.isPrivate }
-        if (remaining.isEmpty()) {
-            val fresh = BrowserTab(url = GROWZER_HOME_URL)
-            _uiState.update { it.copy(tabs = listOf(fresh), activeTabId = fresh.id) }
-        } else {
-            val nextActive = if (remaining.any { it.id == state.activeTabId }) state.activeTabId else remaining.last().id
-            _uiState.update { it.copy(tabs = remaining, activeTabId = nextActive) }
-        }
+        vendor.clearCache(null, includeDiskFiles = false)
         showStatus("Private session closed and cleared")
         persistTabs()
     }

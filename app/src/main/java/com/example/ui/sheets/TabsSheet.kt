@@ -275,7 +275,13 @@ fun TabsSheet(
                         dragOffsetY = if (isDragging) dragOffsetY else 0f,
                         accent = accent,
                         onSelect = { onSelectTab(tab.id) },
-                        onClose = { onCloseTab(tab.id) },
+                        onClose = {
+                            if (draggedTabId == tab.id) {
+                                draggedTabId = null
+                                dragOffsetY = 0f
+                            }
+                            onCloseTab(tab.id)
+                        },
                         onDuplicate = { onDuplicateTab(tab) },
                         onMoveToStart = { onMoveTabToStart(tab.id) },
                         onMoveToEnd = { onMoveTabToEnd(tab.id) },
