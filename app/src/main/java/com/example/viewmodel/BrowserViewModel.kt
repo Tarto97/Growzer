@@ -123,6 +123,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -209,6 +211,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val pendingSslHandlers = ConcurrentHashMap<String, SslErrorHandler>()
     private val lastTouchCoords = ConcurrentHashMap<String, FloatArray>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val persistTabsMutex = Mutex()
     private val pipTokenGuard = VideoPipTokenGuard()
     private val _customVideoView = MutableStateFlow<View?>(null)
     val customVideoView: StateFlow<View?> = _customVideoView.asStateFlow()
@@ -412,20 +415,46 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 val activeId = saved.firstOrNull { it.isActive }?.id ?: restoredTabs.first().id
-                _uiState.update {
-                    it.copy(tabs = restoredTabs, activeTabId = activeId)
+                _uiState.update { state ->
+                    if (state.tabs.isEmpty()) {
+                        state.copy(tabs = restoredTabs, activeTabId = activeId)
+                    } else {
+                        val existingIds = state.tabs.map { it.id }.toSet()
+                        val merged = restoredTabs.filterNot { it.id in existingIds } + state.tabs
+                        val resolvedActive = state.activeTabId.takeIf { id -> merged.any { it.id == id } } ?: activeId
+                        state.copy(tabs = merged, activeTabId = resolvedActive)
+                    }
                 }
-            } else {
+            } else if (_uiState.value.tabs.isEmpty()) {
                 createNewTab(url = GROWZER_HOME_URL, isPrivate = false)
             }
         }
     }
 
     private fun persistTabs() {
-        val state = _uiState.value
         viewModelScope.launch(Dispatchers.IO) {
-            repository.saveNonPrivateTabs(state.tabs, state.activeTabId)
+            persistTabsMutex.withLock {
+                // Always snapshot the latest committed UI state inside the lock so older saves cannot resurrect closed tabs
+                val snapshot = _uiState.value
+                repository.saveNonPrivateTabs(snapshot.tabs, snapshot.activeTabId)
+            }
         }
+    }
+
+    private fun releaseTabRuntime(tabId: String) {
+        if (customVideoTabId == tabId) {
+            exitCustomVideoFullscreenInternal(invokeCallback = true)
+        }
+        if (_uiState.value.pipState.tabId == tabId) {
+            clearPipVideoState()
+        }
+        webViews.remove(tabId)?.let { wv ->
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            vendor.destroyView(wv)
+        }
+        userscriptEngine.removeTab(tabId)
+        popupEngine.clearTab(tabId)
+        pendingSslHandlers.remove(tabId)?.cancel()
     }
 
     fun getOrCreateWebView(context: Context, tab: BrowserTab): WebView? {
@@ -759,6 +788,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
+                if (view != null && webViews[tabId] !== view) return null
                 val reqUrl = request?.url?.toString() ?: return null
                 if (!reqUrl.startsWith("http://", true) && !reqUrl.startsWith("https://", true)) {
                     return null
@@ -875,6 +905,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (view != null && webViews[tabId] !== view) return
                 val safeUrl = url ?: return
                 if (safeUrl == "about:blank") return
                 userscriptEngine.updateTabUrl(tabId, safeUrl)
@@ -912,6 +943,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (view != null && webViews[tabId] !== view) return
                 val safeUrl = url ?: return
                 if (safeUrl == "about:blank") return
                 val pageTitle = view?.title?.takeIf { it.isNotBlank() } ?: UrlUtils.extractHost(safeUrl)
@@ -1000,6 +1032,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun createWebChromeClient(tabId: String): WebChromeClient {
         return object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (view != null && webViews[tabId] !== view) return
                 updateTab(tabId) {
                     it.copy(
                         progress = newProgress,
@@ -1009,6 +1042,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
+                if (view != null && webViews[tabId] !== view) return
                 if (!title.isNullOrBlank() && title != "about:blank") {
                     updateTab(tabId) { it.copy(title = title) }
                 }
@@ -1132,35 +1166,59 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun navigateTabToUrl(tabId: String, url: String) {
-        val host = UrlUtils.extractHost(url)
+        val isHomeTarget = url == GROWZER_HOME_URL || url.isBlank()
+        val resolvedUrl = if (isHomeTarget) GROWZER_HOME_URL else url
+        val host = UrlUtils.extractHost(resolvedUrl)
         val policy = _uiState.value.sitePolicies.firstOrNull { it.host.equals(host, ignoreCase = true) }
         updateTab(tabId) {
             it.copy(
-                url = url,
-                title = if (url == GROWZER_HOME_URL) "New Tab" else UrlUtils.extractHost(url),
-                isLoading = url != GROWZER_HOME_URL,
-                progress = if (url == GROWZER_HOME_URL) 0 else 5,
+                url = resolvedUrl,
+                title = if (isHomeTarget) {
+                    if (it.isPrivate) "Incognito Tab" else "New Tab"
+                } else {
+                    host
+                },
+                isLoading = !isHomeTarget,
+                progress = if (isHomeTarget) 0 else 5,
+                canGoBack = if (isHomeTarget) false else it.canGoBack,
+                canGoForward = if (isHomeTarget) false else it.canGoForward,
+                hasActiveVideo = if (isHomeTarget) false else it.hasActiveVideo,
+                isPlayingVideo = if (isHomeTarget) false else it.isPlayingVideo,
                 blockedCount = 0,
                 blockingDisabledForSite = policy?.let { p -> !p.blockingEnabled } ?: it.blockingDisabledForSite,
                 updatedAt = System.currentTimeMillis()
             )
         }
-        val wv = webViews[tabId]
-        if (url != GROWZER_HOME_URL && wv != null) {
-            vendor.navigate(wv, url)
+        if (isHomeTarget) {
+            // Release any live WebView behind the Dashboard/Homepage so stale callbacks cannot overwrite tab state
+            releaseTabRuntime(tabId)
+        } else {
+            val wv = webViews[tabId]
+            if (wv != null) {
+                vendor.navigate(wv, resolvedUrl)
+            }
         }
         persistTabs()
     }
 
-    fun createNewTab(url: String = GROWZER_HOME_URL, isPrivate: Boolean = false) {
+    fun createNewTab(
+        url: String = GROWZER_HOME_URL,
+        isPrivate: Boolean = false,
+        parentTabId: String? = null
+    ) {
         val settings = _uiState.value.settings
         val newTab = BrowserTab(
             url = url,
-            title = if (isPrivate) "Incognito Tab" else "New Tab",
+            title = if (url == GROWZER_HOME_URL) {
+                if (isPrivate) "Incognito Tab" else "New Tab"
+            } else {
+                UrlUtils.extractHost(url).ifBlank { if (isPrivate) "Incognito Tab" else "New Tab" }
+            },
             isPrivate = isPrivate,
             isDesktopMode = settings.defaultDesktopMode,
             showImages = settings.showImagesDefault,
-            zoomPercent = settings.defaultZoomPercent
+            zoomPercent = settings.defaultZoomPercent,
+            parentTabId = parentTabId
         )
         _uiState.update {
             it.copy(
@@ -1193,6 +1251,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun duplicateTab(tab: BrowserTab) {
         val copy = tab.copy(
             id = java.util.UUID.randomUUID().toString(),
+            parentTabId = tab.id,
+            hasActiveVideo = false,
+            isPlayingVideo = false,
             updatedAt = System.currentTimeMillis()
         )
         _uiState.update {
@@ -1290,22 +1351,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val result = closeResult ?: return
         if (result.closedTab == null) return
 
-        // Only tear down fullscreen video / PiP if the explicitly closed tab owns that session
-        if (customVideoTabId == tabId) {
-            exitCustomVideoFullscreenInternal(invokeCallback = true)
-        }
-        if (_uiState.value.pipState.tabId == tabId) {
-            clearPipVideoState()
-        }
-
-        // Detach and destroy the closed tab's WebView AFTER activeTabId has moved off it
-        webViews.remove(tabId)?.let { wv ->
-            (wv.parent as? ViewGroup)?.removeView(wv)
-            vendor.destroyView(wv)
-        }
-        userscriptEngine.removeTab(tabId)
-        popupEngine.clearTab(tabId)
-        pendingSslHandlers.remove(tabId)?.cancel()
+        // Detach, destroy, and clear runtime state AFTER activeTabId has moved off the closed tab
+        releaseTabRuntime(tabId)
 
         // Wipe cookies/cache when the last Incognito tab closes
         if (result.clearedLastPrivateTab) {
@@ -1352,19 +1399,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         closedPrivateIds.forEach { tabId ->
-            if (customVideoTabId == tabId) {
-                exitCustomVideoFullscreenInternal(invokeCallback = true)
-            }
-            if (_uiState.value.pipState.tabId == tabId) {
-                clearPipVideoState()
-            }
-            webViews.remove(tabId)?.let { wv ->
-                (wv.parent as? ViewGroup)?.removeView(wv)
-                vendor.destroyView(wv)
-            }
-            userscriptEngine.removeTab(tabId)
-            popupEngine.clearTab(tabId)
-            pendingSslHandlers.remove(tabId)?.cancel()
+            releaseTabRuntime(tabId)
         }
         vendor.clearCookies()
         vendor.clearCache(null, includeDiskFiles = false)
@@ -1373,15 +1408,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun goBack(): Boolean {
-        val tab = _uiState.value.activeTab ?: return false
-        val wv = webViews[tab.id] ?: return false
-        return if (wv.canGoBack()) {
+        val state = _uiState.value
+        val tab = state.activeTab ?: return false
+        val wv = webViews[tab.id]
+        if (wv != null && wv.canGoBack()) {
             vendor.goBack(wv)
-            true
-        } else if (!tab.isHome) {
-            navigateTabToUrl(tab.id, GROWZER_HOME_URL)
-            true
-        } else false
+            return true
+        }
+        return when (val action = TabOrganization.resolveBackNavigation(state.tabs, tab.id)) {
+            is TabOrganization.BackNavigationAction.SwitchToTab -> {
+                selectTab(action.tabId)
+                true
+            }
+            TabOrganization.BackNavigationAction.NavigateHome -> {
+                navigateTabToUrl(tab.id, GROWZER_HOME_URL)
+                true
+            }
+            TabOrganization.BackNavigationAction.Exit -> false
+        }
     }
 
     fun goForward() {
@@ -1535,7 +1579,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         lastBackgroundTabTimeMs = now
 
         val settings = _uiState.value.settings
-        val currentIsPrivate = _uiState.value.activeTab?.isPrivate == true
+        val activeParent = _uiState.value.activeTab
+        val currentIsPrivate = activeParent?.isPrivate == true
         val newTab = BrowserTab(
             url = cleanUrl,
             title = UrlUtils.extractHost(cleanUrl).ifBlank { "New Tab" },
@@ -1543,7 +1588,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isDesktopMode = settings.defaultDesktopMode,
             showImages = settings.showImagesDefault,
             zoomPercent = settings.defaultZoomPercent,
-            isLoading = true
+            isLoading = true,
+            parentTabId = activeParent?.id
         )
         _uiState.update {
             it.copy(
@@ -1588,7 +1634,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             ContextMenuActionId.OPEN_IN_NEW_TAB -> {
                 val url = target.linkUrl ?: target.imageUrl ?: return
-                createNewTab(url = url, isPrivate = activeTab?.isPrivate == true)
+                createNewTab(
+                    url = url,
+                    isPrivate = activeTab?.isPrivate == true,
+                    parentTabId = activeTab?.id
+                )
             }
             ContextMenuActionId.PAGE_INFO -> {
                 val url = target.linkUrl ?: target.pageUrl
@@ -1693,7 +1743,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
             // Image actions
             ContextMenuActionId.OPEN_IMAGE_NEW_TAB -> {
-                target.imageUrl?.let { createNewTab(url = it, isPrivate = activeTab?.isPrivate == true) }
+                target.imageUrl?.let {
+                    createNewTab(
+                        url = it,
+                        isPrivate = activeTab?.isPrivate == true,
+                        parentTabId = activeTab?.id
+                    )
+                }
             }
             ContextMenuActionId.OPEN_IMAGE -> {
                 val imgUrl = target.imageUrl ?: return
@@ -1755,14 +1811,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             ContextMenuActionId.WEB_SEARCH_TEXT -> {
                 val query = target.selectedText?.trim()?.takeIf { it.isNotBlank() } ?: return
                 val searchUrl = UrlUtils.normalizeInput(query, _uiState.value.settings.searchEngine, _uiState.value.settings.httpsFirst)
-                createNewTab(url = searchUrl, isPrivate = activeTab?.isPrivate == true)
+                createNewTab(
+                    url = searchUrl,
+                    isPrivate = activeTab?.isPrivate == true,
+                    parentTabId = activeTab?.id
+                )
             }
             ContextMenuActionId.TRANSLATE_SELECTED_TEXT -> {
                 val txt = target.selectedText?.trim()?.takeIf { it.isNotBlank() } ?: return
                 val encoded = URLEncoder.encode(txt.take(500), "UTF-8")
                 createNewTab(
                     url = "https://translate.google.com/?sl=auto&tl=en&text=$encoded&op=translate",
-                    isPrivate = activeTab?.isPrivate == true
+                    isPrivate = activeTab?.isPrivate == true,
+                    parentTabId = activeTab?.id
                 )
             }
             ContextMenuActionId.SHARE_SELECTED_TEXT -> {
@@ -3003,7 +3064,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         when (decision.action) {
             PopupDecisionAction.ALLOW -> {
                 if (openInForeground) {
-                    createNewTab(url = destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+                    val active = _uiState.value.activeTab
+                    createNewTab(
+                        url = destinationUrl,
+                        isPrivate = active?.isPrivate == true,
+                        parentTabId = active?.id
+                    )
                 } else {
                     openUrlInBackgroundTab(destinationUrl)
                 }
@@ -3039,7 +3105,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 webViews[activeId]?.loadUrl(prompt.destinationUrl)
             }
         } else {
-            createNewTab(url = prompt.destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+            val active = _uiState.value.activeTab
+            createNewTab(
+                url = prompt.destinationUrl,
+                isPrivate = active?.isPrivate == true,
+                parentTabId = active?.id
+            )
         }
     }
 
@@ -3054,7 +3125,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 webViews[activeId]?.loadUrl(prompt.destinationUrl)
             }
         } else {
-            createNewTab(url = prompt.destinationUrl, isPrivate = _uiState.value.activeTab?.isPrivate == true)
+            val active = _uiState.value.activeTab
+            createNewTab(
+                url = prompt.destinationUrl,
+                isPrivate = active?.isPrivate == true,
+                parentTabId = active?.id
+            )
         }
     }
 

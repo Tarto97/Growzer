@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -56,6 +57,14 @@ interface SavedTabDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(tabs: List<SavedTabEntity>)
+
+    @Transaction
+    suspend fun replaceAll(tabs: List<SavedTabEntity>) {
+        clearAll()
+        if (tabs.isNotEmpty()) {
+            upsertAll(tabs)
+        }
+    }
 }
 
 @Dao

@@ -180,10 +180,10 @@ class SmartTabClosingTest {
             activeTabId = "std-only",
             closingTabId = "std-only"
         )
-        assertNotNull(result.destinationTab)
-        assertFalse(result.destinationTab!!.isPrivate)
-        assertEquals(GROWZER_HOME_URL, result.destinationTab!!.url)
-        assertEquals(result.destinationTab!!.id, result.activeTabId)
+        val dest = requireNotNull(result.destinationTab)
+        assertFalse(dest.isPrivate)
+        assertEquals(GROWZER_HOME_URL, dest.url)
+        assertEquals(dest.id, result.activeTabId)
         // Existing Incognito tab preserved untouched
         assertEquals(listOf("inc-1"), result.tabs.filter { it.isPrivate }.map { it.id })
         assertFalse(result.clearedLastPrivateTab)
@@ -292,5 +292,69 @@ class SmartTabClosingTest {
         assertTrue(pipTabAfter.hasActiveVideo)
         assertTrue(pipTabAfter.isPlayingVideo)
         assertFalse(result.tabs.any { it.id == "b" })
+    }
+
+    @Test
+    fun backNavigation_switchesToParentTabBeforeNeighbor_evenAfterReorder() {
+        val tabs = listOf(
+            BrowserTab(id = "child", url = "https://child.example", title = "Child", parentTabId = "parent"),
+            BrowserTab(id = "other", url = "https://other.example", title = "Other"),
+            BrowserTab(id = "parent", url = "https://parent.example", title = "Parent")
+        )
+        val action = TabOrganization.resolveBackNavigation(tabs, activeTabId = "child")
+        assertEquals(TabOrganization.BackNavigationAction.SwitchToTab("parent"), action)
+    }
+
+    @Test
+    fun backNavigation_switchesToPreviousTabInSameModeWhenNoParent() {
+        val tabs = listOf(
+            BrowserTab(id = "std-1", url = "https://s1.example", title = "S1", isPrivate = false),
+            BrowserTab(id = "inc-1", url = "https://i1.example", title = "I1", isPrivate = true),
+            BrowserTab(id = "std-2", url = "https://s2.example", title = "S2", isPrivate = false)
+        )
+        // Standard tab goes back to previous Standard tab, never Incognito
+        assertEquals(
+            TabOrganization.BackNavigationAction.SwitchToTab("std-1"),
+            TabOrganization.resolveBackNavigation(tabs, activeTabId = "std-2")
+        )
+        // Incognito tab at index 0 of Incognito mode navigates Home cleanly, never to std-1
+        assertEquals(
+            TabOrganization.BackNavigationAction.NavigateHome,
+            TabOrganization.resolveBackNavigation(tabs, activeTabId = "inc-1")
+        )
+    }
+
+    @Test
+    fun backNavigation_firstTabNavigatesHome_andHomeTabExits() {
+        val singleWeb = listOf(
+            BrowserTab(id = "a", url = "https://a.example", title = "A")
+        )
+        assertEquals(
+            TabOrganization.BackNavigationAction.NavigateHome,
+            TabOrganization.resolveBackNavigation(singleWeb, activeTabId = "a")
+        )
+
+        val singleHome = listOf(
+            BrowserTab(id = "a", url = GROWZER_HOME_URL, title = "New Tab")
+        )
+        assertEquals(
+            TabOrganization.BackNavigationAction.Exit,
+            TabOrganization.resolveBackNavigation(singleHome, activeTabId = "a")
+        )
+    }
+
+    @Test
+    fun closeParentTab_clearsChildParentTabIdAndBackFallsBackCleanly() {
+        val tabs = listOf(
+            BrowserTab(id = "parent", url = "https://parent.example", title = "Parent"),
+            BrowserTab(id = "child", url = "https://child.example", title = "Child", parentTabId = "parent")
+        )
+        val afterClose = TabOrganization.closeTabWithSmartSelection(tabs, activeTabId = "parent", closingTabId = "parent")
+        assertEquals("child", afterClose.activeTabId)
+        assertNull(afterClose.tabs.first { it.id == "child" }.parentTabId)
+        assertEquals(
+            TabOrganization.BackNavigationAction.NavigateHome,
+            TabOrganization.resolveBackNavigation(afterClose.tabs, activeTabId = "child")
+        )
     }
 }

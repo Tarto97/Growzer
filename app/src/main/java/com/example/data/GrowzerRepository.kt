@@ -106,24 +106,20 @@ class GrowzerRepository(
 
     suspend fun saveNonPrivateTabs(tabs: List<BrowserTab>, activeTabId: String) {
         val regularTabs = tabs.filter { !it.isPrivate }
-        db.savedTabDao().clearAll()
-        if (regularTabs.isNotEmpty()) {
-            db.savedTabDao().upsertAll(
-                regularTabs.mapIndexed { idx, tab ->
-                    SavedTabEntity(
-                        id = tab.id,
-                        url = tab.url,
-                        title = tab.title,
-                        isDesktopMode = tab.isDesktopMode,
-                        showImages = tab.showImages,
-                        zoomPercent = tab.zoomPercent,
-                        sortOrder = idx,
-                        isActive = tab.id == activeTabId,
-                        updatedAt = tab.updatedAt
-                    )
-                }
+        val entities = regularTabs.mapIndexed { idx, tab ->
+            SavedTabEntity(
+                id = tab.id,
+                url = tab.url,
+                title = tab.title,
+                isDesktopMode = tab.isDesktopMode,
+                showImages = tab.showImages,
+                zoomPercent = tab.zoomPercent,
+                sortOrder = idx,
+                isActive = tab.id == activeTabId,
+                updatedAt = tab.updatedAt
             )
         }
+        db.savedTabDao().replaceAll(entities)
     }
 
     suspend fun upsertDownload(download: DownloadEntity) = db.downloadDao().upsert(download)

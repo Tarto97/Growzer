@@ -82,6 +82,7 @@ data class BrowserTab(
     val isSslError: Boolean = false,
     val hasActiveVideo: Boolean = false,
     val isPlayingVideo: Boolean = false,
+    val parentTabId: String? = null,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val isHome: Boolean get() = url == GROWZER_HOME_URL || url.isBlank()

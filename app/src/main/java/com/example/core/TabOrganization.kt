@@ -116,7 +116,9 @@ object TabOrganization {
         val modeTabs = allTabs.filter { it.isPrivate == closedTab.isPrivate }
         val closedIndexInMode = modeTabs.indexOfFirst { it.id == closingTabId }
 
-        val remaining = allTabs.filterNot { it.id == closingTabId }
+        val remaining = allTabs
+            .filterNot { it.id == closingTabId }
+            .map { if (it.parentTabId == closingTabId) it.copy(parentTabId = null) else it }
         val remainingInMode = remaining.filter { it.isPrivate == closedTab.isPrivate }
         val clearedLastPrivateTab = closedTab.isPrivate && remainingInMode.isEmpty()
 
@@ -202,12 +204,61 @@ object TabOrganization {
         activeTabId: String,
         createFallbackHomeTab: () -> BrowserTab = { BrowserTab(url = GROWZER_HOME_URL, isPrivate = false) }
     ): Pair<List<BrowserTab>, String> {
-        val remaining = allTabs.filterNot { it.isPrivate }
+        val privateIds = allTabs.filter { it.isPrivate }.map { it.id }.toSet()
+        val remaining = allTabs
+            .filterNot { it.isPrivate }
+            .map { if (it.parentTabId in privateIds) it.copy(parentTabId = null) else it }
         if (remaining.isEmpty()) {
             val fresh = createFallbackHomeTab()
             return listOf(fresh) to fresh.id
         }
         val nextActive = remaining.firstOrNull { it.id == activeTabId }?.id ?: remaining.last().id
         return remaining to nextActive
+    }
+
+    /**
+     * Result of pressing Back when the active tab's WebView has no in-tab history to step back to.
+     */
+    sealed class BackNavigationAction {
+        /** Switch to another tab in the same browsing mode without closing or wiping the current tab. */
+        data class SwitchToTab(val tabId: String) : BackNavigationAction()
+
+        /** Navigate the active tab cleanly to the Dashboard/Homepage (releasing its WebView). */
+        data object NavigateHome : BackNavigationAction()
+
+        /** Nothing left to go back to; allow system Back to exit the activity. */
+        data object Exit : BackNavigationAction()
+    }
+
+    /**
+     * Resolves Back navigation when the active tab's WebView cannot go back:
+     * 1. Already on Homepage -> [BackNavigationAction.Exit].
+     * 2. Active tab has a [BrowserTab.parentTabId] still open in the SAME mode -> switch back to it.
+     * 3. Active tab has a preceding tab in the SAME mode's current order -> switch to previous tab
+     *    (avoids A <-> B ping-pong while preventing destructive Homepage redirects).
+     * 4. Otherwise (first tab in its mode with no opener and no WebView history) -> [BackNavigationAction.NavigateHome].
+     */
+    fun resolveBackNavigation(
+        allTabs: List<BrowserTab>,
+        activeTabId: String
+    ): BackNavigationAction {
+        val activeTab = allTabs.firstOrNull { it.id == activeTabId } ?: return BackNavigationAction.Exit
+        if (activeTab.isHome) return BackNavigationAction.Exit
+
+        val modeTabs = allTabs.filter { it.isPrivate == activeTab.isPrivate }
+        val parentId = activeTab.parentTabId
+        if (!parentId.isNullOrBlank()) {
+            val parent = modeTabs.firstOrNull { it.id == parentId && it.id != activeTab.id }
+            if (parent != null) {
+                return BackNavigationAction.SwitchToTab(parent.id)
+            }
+        }
+
+        val indexInMode = modeTabs.indexOfFirst { it.id == activeTab.id }
+        if (indexInMode > 0) {
+            return BackNavigationAction.SwitchToTab(modeTabs[indexInMode - 1].id)
+        }
+
+        return BackNavigationAction.NavigateHome
     }
 }
