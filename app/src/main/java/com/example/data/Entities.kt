@@ -51,7 +51,10 @@ data class DownloadEntity(
     val totalBytes: Long = -1L,
     val status: String = STATUS_QUEUED,
     val errorMessage: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val category: String = "other",
+    val storageMode: String = "APP_INTERNAL",
+    val displayPath: String? = null
 ) {
     companion object {
         const val STATUS_QUEUED = "QUEUED"
@@ -90,7 +93,12 @@ data class DownloadTaskMetaEntity(
     val lastCheckpointAt: Long = System.currentTimeMillis(),
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val category: String = "other",
+    val storageMode: String = "growzer_default",
+    val targetTreeUri: String? = null,
+    val publishError: String? = null,
+    val isPendingPublish: Boolean = false
 )
 
 @Entity(

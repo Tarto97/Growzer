@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DashboardCustomize
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.OpenInNewOff
@@ -305,6 +306,21 @@ fun SettingsSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Customize Floating Menu", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                                 Text("Rearrange or hide actions across all 3 pages", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenSheet(ActiveSheet.DOWNLOADS) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = null, tint = colors.accent)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Download Storage", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                                Text("Destination folder, Archive/Media/Picture/Other & migration", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
                             }
                         }
                         HorizontalDivider(color = colors.border.copy(alpha = 0.5f))

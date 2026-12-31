@@ -380,6 +380,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.downloads.collect { items ->
                 _uiState.update { it.copy(downloads = items) }
+                refreshDownloadStorageInfo(items)
+            }
+        }
+        viewModelScope.launch {
+            repository.downloadStorageConfig.collect { cfg ->
+                downloadCoordinator.applyStorageConfig(cfg)
+                _uiState.update { it.copy(downloadStorageConfig = cfg) }
+                refreshDownloadStorageInfo(_uiState.value.downloads, cfg)
             }
         }
         viewModelScope.launch {
@@ -3396,12 +3404,98 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(preferredDownloadConnections = clamped) }
         showStatus("Default download segments: $clamped")
     }
+    fun setDownloadStorageMode(mode: com.example.downloads.storage.DownloadStorageMode) {
+        viewModelScope.launch {
+            repository.updateDownloadStorageConfig { it.copy(mode = mode) }
+            showStatus("Download location set to ${mode.label}")
+        }
+    }
+
+    fun setCustomDownloadTree(treeUri: Uri) {
+        val persisted = downloadCoordinator.takePersistableTreePermission(treeUri)
+        if (!persisted) {
+            showStatus("Could not persist permission for selected folder. Please choose another directory.")
+            return
+        }
+        val label = downloadCoordinator.formatTreeLabel(treeUri)
+        viewModelScope.launch {
+            repository.updateDownloadStorageConfig {
+                com.example.downloads.storage.DownloadStorageConfig(
+                    mode = com.example.downloads.storage.DownloadStorageMode.CUSTOM_SAF,
+                    customTreeUri = treeUri.toString(),
+                    customTreeLabel = label
+                )
+            }
+            showStatus("Custom download folder saved: $label")
+        }
+    }
+
+    fun restoreDefaultDownloadStorage() {
+        viewModelScope.launch {
+            repository.updateDownloadStorageConfig {
+                it.copy(mode = com.example.downloads.storage.DownloadStorageMode.GROWZER_DEFAULT)
+            }
+            showStatus("Restored Default Growzer Storage")
+        }
+    }
+
+    fun refreshDownloadStorageInfo(
+        downloadsOverride: List<DownloadEntity>? = null,
+        configOverride: com.example.downloads.storage.DownloadStorageConfig? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val targetDownloads = downloadsOverride ?: _uiState.value.downloads
+            val info = if (configOverride != null) {
+                downloadCoordinator.storageManager.inspectDestination(targetDownloads, configOverride)
+            } else {
+                downloadCoordinator.inspectStorage(targetDownloads)
+            }
+            _uiState.update { it.copy(downloadStorageInfo = info) }
+        }
+    }
+
+    fun openDownloadDirectory() {
+        if (!downloadCoordinator.openDownloadDirectory()) {
+            showStatus("No File Manager available to open download directory")
+        }
+    }
+
+    fun migrateLegacyDownloads() {
+        if (_uiState.value.isMigratingDownloads) return
+        val snapshotDownloads = _uiState.value.downloads
+        _uiState.update { it.copy(isMigratingDownloads = true, lastMigrationSummary = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val summary = downloadCoordinator.migrateCompletedDownloads(snapshotDownloads)
+            _uiState.update {
+                it.copy(
+                    isMigratingDownloads = false,
+                    lastMigrationSummary = summary
+                )
+            }
+            refreshDownloadStorageInfo()
+            val msg = when {
+                summary.totalCandidates == 0 -> "No legacy downloads to move"
+                summary.failedCount == 0 -> "Moved ${summary.movedCount} file(s) successfully"
+                else -> "Moved ${summary.movedCount}, failed ${summary.failedCount} (originals preserved)"
+            }
+            showStatus(msg)
+        }
+    }
+
+    fun dismissMigrationSummary() {
+        _uiState.update { it.copy(lastMigrationSummary = null) }
+    }
+
     fun shareDownload(entity: DownloadEntity) {
         if (!downloadCoordinator.shareDownload(entity)) {
             showStatus("Cannot share ${entity.fileName}")
         }
     }
     fun openDownload(entity: DownloadEntity) {
+        if (entity.localPath.startsWith("content://", ignoreCase = true)) {
+            openLocalUri(rawUri = entity.localPath, sourceHint = LocalFileSourceType.SAF_PICKER)
+            return
+        }
         val file = File(entity.localPath)
         if (!file.exists()) {
             showStatus("File missing: ${entity.fileName}")

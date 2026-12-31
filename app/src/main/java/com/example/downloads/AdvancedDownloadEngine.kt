@@ -32,6 +32,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+import com.example.downloads.storage.DownloadFileCategorizer
+import com.example.downloads.storage.PublishResult
+
 /**
  * Independent IDM-inspired multi-connection download engine built on standard HTTP Range
  * requests, random-access positional FileChannel writes, dynamic tail splitting,
@@ -43,7 +46,16 @@ class AdvancedDownloadEngine(
     private val scope: CoroutineScope,
     private val clientProvider: () -> OkHttpClient,
     val config: DownloadEngineConfig = DownloadEngineConfig(),
-    private val onActiveStateChanged: ((activeCount: Int, label: String, progressPercent: Int) -> Unit)? = null
+    private val onActiveStateChanged: ((activeCount: Int, label: String, progressPercent: Int) -> Unit)? = null,
+    private val filePublisher: (suspend (
+        tempFile: File,
+        fileName: String,
+        mimeType: String?,
+        contentDisposition: String?,
+        sourceUrl: String,
+        expectedSizeBytes: Long
+    ) -> PublishResult)? = null,
+    private val publishedFileDeleter: ((uriOrPath: String) -> Boolean)? = null
 ) {
 
     private val _liveSnapshots = MutableStateFlow<Map<String, DownloadLiveSnapshot>>(emptyMap())
@@ -140,7 +152,17 @@ class AdvancedDownloadEngine(
             return null
         }
         val id = UUID.randomUUID().toString()
-        val rawName = UrlUtils.extractFileName(options.url, options.contentDisposition, options.mimeType)
+        val rawName = DownloadFileCategorizer.extractSafeFileName(
+            url = options.url,
+            contentDisposition = options.contentDisposition,
+            mimeType = options.mimeType
+        )
+        val initialCategory = DownloadFileCategorizer.classify(
+            fileName = rawName,
+            mimeType = options.mimeType,
+            contentDisposition = options.contentDisposition,
+            url = options.url
+        )
         val dir = downloadDirProvider().apply { if (!exists()) mkdirs() }
         val destination = ensureUniqueFile(File(dir, rawName))
         val tempFile = RandomAccessTempStorage.tempFileFor(destination)
@@ -156,7 +178,9 @@ class AdvancedDownloadEngine(
             bytesDownloaded = 0L,
             totalBytes = -1L,
             status = DownloadEntity.STATUS_QUEUED,
-            createdAt = now
+            createdAt = now,
+            category = initialCategory.id,
+            displayPath = if (filePublisher != null) "Staging (${initialCategory.folderName})" else null
         )
         val meta = DownloadTaskMetaEntity(
             downloadId = id,
@@ -181,7 +205,8 @@ class AdvancedDownloadEngine(
             bytesCommitted = 0L,
             lastCheckpointAt = now,
             createdAt = now,
-            updatedAt = now
+            updatedAt = now,
+            category = initialCategory.id
         )
 
         onQueued?.invoke(summary)
@@ -254,6 +279,26 @@ class AdvancedDownloadEngine(
     fun retryDownload(entity: DownloadEntity, userAgentOverride: String? = null) {
         scope.launch(Dispatchers.IO) {
             val existingMeta = persistence.getTaskMeta(entity.id)
+            if (existingMeta != null &&
+                existingMeta.isPendingPublish &&
+                filePublisher != null &&
+                File(existingMeta.tempFilePath).exists()
+            ) {
+                val segs = persistence.getSegments(entity.id)
+                val verification = VerificationStatus.fromName(existingMeta.verificationStatus)
+                val total = if (existingMeta.totalBytes > 0L) existingMeta.totalBytes else File(existingMeta.tempFilePath).length()
+                publishOrPreserveVerifiedFile(
+                    meta = existingMeta,
+                    segments = segs,
+                    tempFile = File(existingMeta.tempFilePath),
+                    storage = null,
+                    finalTotal = total,
+                    finalVerification = verification,
+                    contentDisposition = null,
+                    sourceUrl = existingMeta.finalUrl.ifBlank { existingMeta.originalUrl }
+                )
+                return@launch
+            }
             if (existingMeta?.verificationStatus == VerificationStatus.RESOURCE_CHANGED.name) {
                 // Remote resource changed: clear incompatible temp file and restart fresh
                 File(existingMeta.tempFilePath).delete()
@@ -264,7 +309,9 @@ class AdvancedDownloadEngine(
                     bytesCommitted = 0L,
                     verificationStatus = VerificationStatus.PENDING.name,
                     errorMessage = null,
-                    engineState = DownloadEngineState.DETECTING_SERVER.name
+                    engineState = DownloadEngineState.DETECTING_SERVER.name,
+                    isPendingPublish = false,
+                    publishError = null
                 )
                 persistence.checkpoint(resetMeta, emptyList())
             }
@@ -310,7 +357,11 @@ class AdvancedDownloadEngine(
         val meta = persistence.getTaskMeta(entity.id)
         if (deleteFileOnDisk) {
             meta?.let { File(it.tempFilePath).delete() }
-            File(entity.localPath).delete()
+            if (entity.localPath.startsWith("content://", ignoreCase = true) && publishedFileDeleter != null) {
+                publishedFileDeleter.invoke(entity.localPath)
+            } else {
+                File(entity.localPath).delete()
+            }
         }
         persistence.deleteMetadata(entity.id)
         persistence.deleteSummary(entity.id)
@@ -577,21 +628,17 @@ class AdvancedDownloadEngine(
                         VerificationStatus.VERIFIED_SIZE_AND_RANGES
                     }
 
-                    // 7. Atomically publish temp file to final destination
-                    storage.commitToDestination()
-                    val now = System.currentTimeMillis()
-                    currentMeta = currentMeta.copy(
-                        engineState = DownloadEngineState.COMPLETED.name,
-                        verificationStatus = finalVerification.name,
-                        bytesCommitted = resolvedTotal,
-                        activeConnections = 0,
-                        lastCheckpointAt = now,
-                        updatedAt = now,
-                        errorMessage = null
+                    // 7. Publish verified temp file to final categorized destination (or atomic commit when no publisher)
+                    publishOrPreserveVerifiedFile(
+                        meta = currentMeta,
+                        segments = currentSegments,
+                        tempFile = tempFile,
+                        storage = storage,
+                        finalTotal = resolvedTotal,
+                        finalVerification = finalVerification,
+                        contentDisposition = probe.contentDisposition ?: options.contentDisposition,
+                        sourceUrl = currentMeta.finalUrl
                     )
-                    persistence.checkpoint(currentMeta, currentSegments)
-                    persistence.updateSummary(downloadId, DownloadEntity.STATUS_COMPLETED, resolvedTotal, resolvedTotal, null)
-                    publishSnapshot(buildSnapshot(currentMeta, currentSegments, 0L, 0))
                 } else {
                     // Single-stream fallback (server lacks Range support or unknown file size)
                     runSingleStreamDownload(
@@ -1108,8 +1155,6 @@ class AdvancedDownloadEngine(
                     return
                 }
 
-                storage.open()
-                storage.commitToDestination()
                 val doneSeg = listOf(
                     SegmentState(
                         segmentId = singleSegId,
@@ -1120,20 +1165,131 @@ class AdvancedDownloadEngine(
                         status = SegmentStatus.COMPLETED
                     )
                 )
-                val doneMeta = startMeta.copy(
-                    engineState = DownloadEngineState.COMPLETED.name,
-                    verificationStatus = hashStatus.name,
-                    bytesCommitted = finalTotal,
-                    totalBytes = finalTotal,
-                    activeConnections = 0,
-                    updatedAt = System.currentTimeMillis()
+                publishOrPreserveVerifiedFile(
+                    meta = startMeta,
+                    segments = doneSeg,
+                    tempFile = tempFile,
+                    storage = storage,
+                    finalTotal = finalTotal,
+                    finalVerification = hashStatus,
+                    contentDisposition = resp.header("Content-Disposition") ?: options.contentDisposition,
+                    sourceUrl = options.url
                 )
-                persistence.checkpoint(doneMeta, doneSeg)
-                persistence.updateSummary(downloadId, DownloadEntity.STATUS_COMPLETED, finalTotal, finalTotal, null)
-                publishSnapshot(buildSnapshot(doneMeta, doneSeg, 0L, 0))
             }
         } finally {
             activeCalls[downloadId]?.remove(call)
+        }
+    }
+
+    private suspend fun publishOrPreserveVerifiedFile(
+        meta: DownloadTaskMetaEntity,
+        segments: List<SegmentState>,
+        tempFile: File,
+        storage: RandomAccessTempStorage?,
+        finalTotal: Long,
+        finalVerification: VerificationStatus,
+        contentDisposition: String?,
+        sourceUrl: String
+    ) {
+        val publisher = filePublisher
+        if (publisher == null) {
+            storage?.let {
+                it.open()
+                it.commitToDestination()
+            }
+            val now = System.currentTimeMillis()
+            val doneMeta = meta.copy(
+                engineState = DownloadEngineState.COMPLETED.name,
+                verificationStatus = finalVerification.name,
+                bytesCommitted = finalTotal,
+                totalBytes = finalTotal,
+                activeConnections = 0,
+                lastCheckpointAt = now,
+                updatedAt = now,
+                errorMessage = null,
+                publishError = null,
+                isPendingPublish = false
+            )
+            persistence.checkpoint(doneMeta, segments)
+            persistence.updateSummary(meta.downloadId, DownloadEntity.STATUS_COMPLETED, finalTotal, finalTotal, null)
+            publishSnapshot(buildSnapshot(doneMeta, segments, 0L, 0))
+            return
+        }
+
+        // Flush and close handle so the verified temp file can be safely read/published
+        storage?.flush()
+        storage?.close()
+
+        val resolvedName = DownloadFileCategorizer.extractSafeFileName(
+            url = sourceUrl,
+            contentDisposition = contentDisposition,
+            mimeType = meta.mimeType
+        ).let { candidate ->
+            // Prefer Content-Disposition filename when available; otherwise keep meta.fileName
+            if (!DownloadFileCategorizer.extractDispositionFileName(contentDisposition).isNullOrBlank()) {
+                candidate
+            } else {
+                meta.fileName
+            }
+        }
+
+        val result = publisher.invoke(
+            tempFile,
+            resolvedName,
+            meta.mimeType,
+            contentDisposition,
+            sourceUrl,
+            finalTotal
+        )
+        val now = System.currentTimeMillis()
+        when (result) {
+            is PublishResult.Success -> {
+                val doneMeta = meta.copy(
+                    destinationPath = result.finalUri,
+                    fileName = result.fileName,
+                    category = result.category.id,
+                    storageMode = result.storageMode.id,
+                    engineState = DownloadEngineState.COMPLETED.name,
+                    verificationStatus = finalVerification.name,
+                    bytesCommitted = result.sizeBytes,
+                    totalBytes = result.sizeBytes,
+                    activeConnections = 0,
+                    lastCheckpointAt = now,
+                    updatedAt = now,
+                    errorMessage = null,
+                    publishError = null,
+                    isPendingPublish = false
+                )
+                persistence.checkpoint(doneMeta, segments)
+                persistence.updateLocation(
+                    id = meta.downloadId,
+                    fileName = result.fileName,
+                    localPath = result.finalUri,
+                    category = result.category.id,
+                    storageMode = result.storageMode.id,
+                    displayPath = result.displayPath
+                )
+                persistence.updateSummary(meta.downloadId, DownloadEntity.STATUS_COMPLETED, result.sizeBytes, result.sizeBytes, null)
+                publishSnapshot(buildSnapshot(doneMeta, segments, 0L, 0))
+            }
+            is PublishResult.Failure -> {
+                // Keep verified temp file intact and flag task for zero-redownload Retry Save
+                val pendingMeta = meta.copy(
+                    engineState = DownloadEngineState.FAILED.name,
+                    verificationStatus = finalVerification.name,
+                    bytesCommitted = finalTotal,
+                    totalBytes = finalTotal,
+                    activeConnections = 0,
+                    lastCheckpointAt = now,
+                    updatedAt = now,
+                    errorMessage = result.reason,
+                    publishError = result.reason,
+                    isPendingPublish = true
+                )
+                persistence.checkpoint(pendingMeta, segments)
+                persistence.updateSummary(meta.downloadId, DownloadEntity.STATUS_FAILED, finalTotal, finalTotal, result.reason)
+                publishSnapshot(buildSnapshot(pendingMeta, segments, 0L, 0, errorOverride = result.reason))
+            }
         }
     }
 
@@ -1190,7 +1346,10 @@ class AdvancedDownloadEngine(
             errorMessage = errorOverride ?: meta.errorMessage,
             etag = meta.etag,
             lastModified = meta.lastModified,
-            lastCheckpointAt = meta.lastCheckpointAt
+            lastCheckpointAt = meta.lastCheckpointAt,
+            category = meta.category,
+            storageMode = meta.storageMode,
+            isPendingPublish = meta.isPendingPublish
         )
     }
 

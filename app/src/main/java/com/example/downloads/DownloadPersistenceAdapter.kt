@@ -12,6 +12,14 @@ import com.example.data.GrowzerRepository
 interface DownloadPersistenceAdapter {
     suspend fun upsertSummary(entity: DownloadEntity)
     suspend fun updateSummary(id: String, status: String, bytesDownloaded: Long, totalBytes: Long, error: String?)
+    suspend fun updateLocation(
+        id: String,
+        fileName: String,
+        localPath: String,
+        category: String,
+        storageMode: String,
+        displayPath: String?
+    ) {}
     suspend fun deleteSummary(id: String)
     suspend fun getTaskMeta(downloadId: String): DownloadTaskMetaEntity?
     suspend fun getUnfinishedTasks(): List<DownloadTaskMetaEntity>
@@ -36,6 +44,17 @@ class RoomDownloadPersistence(
         error: String?
     ) {
         repository.updateDownloadProgress(id, status, bytesDownloaded, totalBytes, error)
+    }
+
+    override suspend fun updateLocation(
+        id: String,
+        fileName: String,
+        localPath: String,
+        category: String,
+        storageMode: String,
+        displayPath: String?
+    ) {
+        repository.updateDownloadLocation(id, fileName, localPath, category, storageMode, displayPath)
     }
 
     override suspend fun deleteSummary(id: String) {

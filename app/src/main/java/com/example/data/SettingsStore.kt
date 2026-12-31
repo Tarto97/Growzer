@@ -34,6 +34,8 @@ import com.example.privacy.popup.PopupMode
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.ThemeMode
 import com.example.userscripts.UserscriptSettings
+import com.example.downloads.storage.DownloadStorageConfig
+import com.example.downloads.storage.DownloadStorageMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
@@ -146,6 +148,11 @@ class SettingsStore(private val context: Context) {
         val US_ALLOW_INTERNAL = booleanPreferencesKey("us_allow_internal")
         val US_STRICT_PERMS = booleanPreferencesKey("us_strict_perms")
         val US_DISABLED_HOSTS = stringPreferencesKey("us_disabled_hosts")
+
+        // Download Storage Manager Keys
+        val DL_STORAGE_MODE = stringPreferencesKey("dl_storage_mode")
+        val DL_CUSTOM_TREE_URI = stringPreferencesKey("dl_custom_tree_uri")
+        val DL_CUSTOM_TREE_LABEL = stringPreferencesKey("dl_custom_tree_label")
     }
 
     val settingsFlow: Flow<BrowserSettings> = context.growzerPrefs.data.map(::readBrowserSettings)
@@ -155,6 +162,7 @@ class SettingsStore(private val context: Context) {
     val popupConfigFlow: Flow<PopupConfig> = context.growzerPrefs.data.map(::readPopupConfig)
     val browserLayoutFlow: Flow<BrowserLayoutConfig> = context.growzerPrefs.data.map(::readBrowserLayoutConfig)
     val userscriptSettingsFlow: Flow<UserscriptSettings> = context.growzerPrefs.data.map(::readUserscriptSettings)
+    val downloadStorageConfigFlow: Flow<DownloadStorageConfig> = context.growzerPrefs.data.map(::readDownloadStorageConfig)
 
     private fun readBrowserSettings(prefs: Preferences): BrowserSettings = BrowserSettings(
         themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.id),
@@ -494,6 +502,29 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.US_ALLOW_INTERNAL] = next.allowOnInternalPages
             prefs[Keys.US_STRICT_PERMS] = next.strictPermissionChecks
             prefs[Keys.US_DISABLED_HOSTS] = next.disabledHosts.joinToString(",")
+        }
+    }
+
+    private fun readDownloadStorageConfig(prefs: Preferences): DownloadStorageConfig = DownloadStorageConfig(
+        mode = DownloadStorageMode.fromId(prefs[Keys.DL_STORAGE_MODE]),
+        customTreeUri = prefs[Keys.DL_CUSTOM_TREE_URI]?.takeIf { it.isNotBlank() },
+        customTreeLabel = prefs[Keys.DL_CUSTOM_TREE_LABEL]?.takeIf { it.isNotBlank() }
+    )
+
+    suspend fun updateDownloadStorageConfig(transform: (DownloadStorageConfig) -> DownloadStorageConfig) {
+        context.growzerPrefs.edit { prefs ->
+            val next = transform(readDownloadStorageConfig(prefs))
+            prefs[Keys.DL_STORAGE_MODE] = next.mode.id
+            if (next.customTreeUri.isNullOrBlank()) {
+                prefs.remove(Keys.DL_CUSTOM_TREE_URI)
+            } else {
+                prefs[Keys.DL_CUSTOM_TREE_URI] = next.customTreeUri
+            }
+            if (next.customTreeLabel.isNullOrBlank()) {
+                prefs.remove(Keys.DL_CUSTOM_TREE_LABEL)
+            } else {
+                prefs[Keys.DL_CUSTOM_TREE_LABEL] = next.customTreeLabel
+            }
         }
     }
 }

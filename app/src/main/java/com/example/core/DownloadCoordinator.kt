@@ -2,7 +2,7 @@ package com.example.core
 
 import android.content.Context
 import android.content.Intent
-import android.os.Environment
+import android.net.Uri
 import android.webkit.CookieManager
 import androidx.core.content.FileProvider
 import com.example.data.DownloadEntity
@@ -13,6 +13,10 @@ import com.example.downloads.DownloadForegroundService
 import com.example.downloads.DownloadLiveSnapshot
 import com.example.downloads.DownloadRequestOptions
 import com.example.downloads.RoomDownloadPersistence
+import com.example.downloads.storage.DownloadStorageConfig
+import com.example.downloads.storage.DownloadStorageManager
+import com.example.downloads.storage.MigrationSummary
+import com.example.downloads.storage.StorageDestinationInfo
 import com.example.privacy.dns.PrivateDnsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,9 +27,10 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Facade bridging Growzer's existing ViewModel download API to the new IDM-inspired
- * [AdvancedDownloadEngine]. Stores files in app-scoped external storage (no broad
- * storage permissions required) and routes all DNS through [PrivateDnsManager].
+ * Facade bridging Growzer's existing ViewModel download API to the IDM-inspired
+ * [AdvancedDownloadEngine] and modular [DownloadStorageManager]. Stages temporary
+ * `.growzerpart` files privately, publishes verified downloads to categorized public/SAF
+ * folders, and routes all DNS through [PrivateDnsManager].
  */
 class DownloadCoordinator(
     private val context: Context,
@@ -55,14 +60,29 @@ class DownloadCoordinator(
 
     private val persistence = RoomDownloadPersistence(repository)
 
+    val storageManager = DownloadStorageManager(context)
+
     val engine: AdvancedDownloadEngine = AdvancedDownloadEngine(
-        downloadDirProvider = { downloadDir() },
+        downloadDirProvider = { storageManager.stagingDir() },
         persistence = persistence,
         scope = scope,
         clientProvider = { client },
         config = DownloadEngineConfig(),
         onActiveStateChanged = { count, label, pct ->
             DownloadForegroundService.updateStatus(context, count, label, pct)
+        },
+        filePublisher = { tempFile, fileName, mimeType, contentDisposition, sourceUrl, expectedSize ->
+            storageManager.publishCompletedDownload(
+                sourceTempFile = tempFile,
+                fileName = fileName,
+                mimeType = mimeType,
+                contentDisposition = contentDisposition,
+                sourceUrl = sourceUrl,
+                expectedSizeBytes = expectedSize
+            )
+        },
+        publishedFileDeleter = { uriOrPath ->
+            storageManager.deleteStoredFile(uriOrPath)
         }
     )
 
@@ -74,11 +94,48 @@ class DownloadCoordinator(
             engine.defaultMaxConnections = value.coerceIn(1, DownloadEngineConfig.MAX_CONNECTIONS)
         }
 
-    private fun downloadDir(): File {
-        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.filesDir, "downloads")
-        if (!base.exists()) base.mkdirs()
-        return base
+    fun applyStorageConfig(config: DownloadStorageConfig) {
+        storageManager.updateConfig(config)
+    }
+
+    suspend fun inspectStorage(downloads: List<DownloadEntity>): StorageDestinationInfo =
+        storageManager.inspectDestination(downloads)
+
+    fun openDownloadDirectory(): Boolean = storageManager.openDownloadDirectory()
+
+    fun takePersistableTreePermission(treeUri: Uri): Boolean =
+        storageManager.takePersistableTreePermission(treeUri)
+
+    fun formatTreeLabel(treeUri: Uri): String = storageManager.formatTreeLabel(treeUri)
+
+    suspend fun migrateCompletedDownloads(downloads: List<DownloadEntity>): MigrationSummary {
+        return storageManager.migrateCompletedDownloads(downloads) { entity, result ->
+            val existingMeta = repository.getDownloadTaskMeta(entity.id)
+            if (existingMeta != null) {
+                val segs = persistence.getSegments(entity.id)
+                persistence.checkpoint(
+                    existingMeta.copy(
+                        destinationPath = result.finalUri,
+                        fileName = result.fileName,
+                        category = result.category.id,
+                        storageMode = result.storageMode.id,
+                        isPendingPublish = false,
+                        publishError = null,
+                        updatedAt = System.currentTimeMillis()
+                    ),
+                    segs
+                )
+            }
+            repository.updateDownloadLocation(
+                id = entity.id,
+                fileName = result.fileName,
+                localPath = result.finalUri,
+                category = result.category.id,
+                storageMode = result.storageMode.id,
+                displayPath = result.displayPath
+            )
+            true
+        }
     }
 
     fun restoreUnfinished() {
@@ -125,14 +182,8 @@ class DownloadCoordinator(
     }
 
     fun openDownload(entity: DownloadEntity): Boolean {
-        val file = File(entity.localPath)
-        if (!file.exists()) return false
         return try {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file
-            )
+            val uri = resolveViewableUri(entity.localPath) ?: return false
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, entity.mimeType.ifBlank { "*/*" })
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -145,14 +196,8 @@ class DownloadCoordinator(
     }
 
     fun shareDownload(entity: DownloadEntity): Boolean {
-        val file = File(entity.localPath)
-        if (!file.exists()) return false
         return try {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file
-            )
+            val uri = resolveViewableUri(entity.localPath) ?: return false
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = entity.mimeType.ifBlank { "*/*" }
                 putExtra(Intent.EXTRA_STREAM, uri)
@@ -166,5 +211,21 @@ class DownloadCoordinator(
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun resolveViewableUri(localPath: String): Uri? {
+        if (localPath.isBlank()) return null
+        if (localPath.startsWith("content://", ignoreCase = true)) {
+            return runCatching { Uri.parse(localPath) }.getOrNull()
+        }
+        val file = File(localPath)
+        if (!file.exists()) return null
+        return runCatching {
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+        }.getOrNull()
     }
 }

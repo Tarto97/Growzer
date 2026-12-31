@@ -25,7 +25,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadTaskMetaEntity::class,
         DownloadSegmentEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class GrowzerDatabase : RoomDatabase() {
@@ -187,6 +187,19 @@ abstract class GrowzerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `category` TEXT NOT NULL DEFAULT 'other'")
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `storageMode` TEXT NOT NULL DEFAULT 'APP_INTERNAL'")
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `displayPath` TEXT")
+                db.execSQL("ALTER TABLE `download_tasks` ADD COLUMN `category` TEXT NOT NULL DEFAULT 'other'")
+                db.execSQL("ALTER TABLE `download_tasks` ADD COLUMN `storageMode` TEXT NOT NULL DEFAULT 'growzer_default'")
+                db.execSQL("ALTER TABLE `download_tasks` ADD COLUMN `targetTreeUri` TEXT")
+                db.execSQL("ALTER TABLE `download_tasks` ADD COLUMN `publishError` TEXT")
+                db.execSQL("ALTER TABLE `download_tasks` ADD COLUMN `isPendingPublish` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: GrowzerDatabase? = null
 
@@ -197,7 +210,7 @@ abstract class GrowzerDatabase : RoomDatabase() {
                     GrowzerDatabase::class.java,
                     "growzer_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

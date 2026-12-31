@@ -8,6 +8,7 @@ import com.example.privacy.adblock.AdBlockConfig
 import com.example.privacy.adblock.FilterListCatalog
 import com.example.privacy.adblock.PrivacyStatsSnapshot
 import com.example.privacy.dns.DnsConfig
+import com.example.downloads.storage.DownloadStorageConfig
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,6 +32,7 @@ class GrowzerRepository(
     val homepageConfig: Flow<HomepageConfig> = settingsStore.homepageConfigFlow
     val dnsConfig: Flow<DnsConfig> = settingsStore.dnsConfigFlow
     val adBlockConfig: Flow<AdBlockConfig> = settingsStore.adBlockConfigFlow
+    val downloadStorageConfig: Flow<DownloadStorageConfig> = settingsStore.downloadStorageConfigFlow
 
     suspend fun seedDefaultBookmarksIfEmpty() {
         if (db.bookmarkDao().count() == 0) {
@@ -125,6 +127,14 @@ class GrowzerRepository(
     suspend fun upsertDownload(download: DownloadEntity) = db.downloadDao().upsert(download)
     suspend fun updateDownloadProgress(id: String, status: String, bytes: Long, total: Long, error: String? = null) =
         db.downloadDao().updateProgress(id, status, bytes, total, error)
+    suspend fun updateDownloadLocation(
+        id: String,
+        fileName: String,
+        localPath: String,
+        category: String,
+        storageMode: String,
+        displayPath: String?
+    ) = db.downloadDao().updateLocation(id, fileName, localPath, category, storageMode, displayPath)
     suspend fun deleteDownload(id: String) = db.downloadDao().deleteById(id)
     suspend fun clearFinishedDownloads() = db.downloadDao().clearFinished()
 
@@ -183,6 +193,8 @@ class GrowzerRepository(
     suspend fun updateDnsConfig(transform: (DnsConfig) -> DnsConfig) = settingsStore.updateDnsConfig(transform)
     suspend fun updateAdBlockConfig(transform: (AdBlockConfig) -> AdBlockConfig) =
         settingsStore.updateAdBlockConfig(transform)
+    suspend fun updateDownloadStorageConfig(transform: (DownloadStorageConfig) -> DownloadStorageConfig) =
+        settingsStore.updateDownloadStorageConfig(transform)
 
     suspend fun seedBuiltInFilterListsIfEmpty() {
         if (db.filterSubscriptionDao().builtInCount() == 0) {

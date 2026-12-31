@@ -349,7 +349,18 @@ fun DownloadsSheet(
     downloads: List<DownloadEntity>,
     liveSnapshots: Map<String, com.example.downloads.DownloadLiveSnapshot> = emptyMap(),
     preferredConnections: Int = com.example.downloads.DownloadEngineConfig.DEFAULT_CONNECTIONS,
+    storageConfig: com.example.downloads.storage.DownloadStorageConfig = com.example.downloads.storage.DownloadStorageConfig(),
+    storageInfo: com.example.downloads.storage.StorageDestinationInfo = com.example.downloads.storage.StorageDestinationInfo(),
+    isMigrating: Boolean = false,
+    migrationSummary: com.example.downloads.storage.MigrationSummary? = null,
     onPreferredConnectionsChange: (Int) -> Unit = {},
+    onSelectStorageMode: (com.example.downloads.storage.DownloadStorageMode) -> Unit = {},
+    onPickCustomDirectory: () -> Unit = {},
+    onRestoreDefaultStorage: () -> Unit = {},
+    onOpenDownloadDirectory: () -> Unit = {},
+    onRefreshStorageInfo: () -> Unit = {},
+    onMigrateLegacyDownloads: () -> Unit = {},
+    onDismissMigrationSummary: () -> Unit = {},
     onPause: (String) -> Unit,
     onResume: (DownloadEntity) -> Unit,
     onRetry: (DownloadEntity) -> Unit = onResume,
@@ -362,16 +373,55 @@ fun DownloadsSheet(
 ) {
     val colors = GrowzerThemeTokens.colors
     var expandedIds by remember { mutableStateOf(setOf<String>()) }
+    var selectedFilter by remember { mutableStateOf(com.example.downloads.storage.DownloadCategoryFilter.ALL) }
+    var showLocationDialog by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
+    var showMigrationDialog by remember { mutableStateOf(false) }
+
     val activeCount = remember(downloads, liveSnapshots) {
         downloads.count { dl ->
             val snap = liveSnapshots[dl.id]
             snap?.engineState?.isActive == true || dl.status == DownloadEntity.STATUS_DOWNLOADING
         }
     }
+    val categoryCounts = remember(downloads) {
+        downloads.groupingBy { com.example.downloads.storage.DownloadCategory.fromId(it.category) }.eachCount()
+    }
+    val filteredDownloads = remember(downloads, selectedFilter) {
+        val cat = selectedFilter.category ?: return@remember downloads
+        downloads.filter { com.example.downloads.storage.DownloadCategory.fromId(it.category) == cat }
+    }
+
+    if (showLocationDialog) {
+        DownloadLocationPickerDialog(
+            currentConfig = storageConfig,
+            onSelectMode = onSelectStorageMode,
+            onPickCustomDirectory = onPickCustomDirectory,
+            onRestoreDefault = onRestoreDefaultStorage,
+            onDismiss = { showLocationDialog = false }
+        )
+    }
+    if (showInfoDialog) {
+        DownloadStorageInfoDialog(
+            storageInfo = storageInfo,
+            totalDownloads = downloads.size,
+            categoryCounts = categoryCounts,
+            onOpenFolder = onOpenDownloadDirectory,
+            onDismiss = { showInfoDialog = false }
+        )
+    }
+    if (showMigrationDialog) {
+        DownloadMigrationConfirmDialog(
+            count = storageInfo.legacyMigratableCount,
+            targetPath = storageInfo.displayPath,
+            onConfirm = onMigrateLegacyDownloads,
+            onDismiss = { showMigrationDialog = false }
+        )
+    }
 
     GrowzerOverlayScreen(
         title = "Downloads",
-        subtitle = if (activeCount > 0) "$activeCount active · ${downloads.size} total" else "${downloads.size} files in app storage",
+        subtitle = if (activeCount > 0) "$activeCount active · ${downloads.size} total" else "${downloads.size} files · ${storageConfig.mode.label}",
         onClose = onClose,
         headerActions = {
             if (onPickLocalFile != null) {
@@ -385,40 +435,78 @@ fun DownloadsSheet(
             }
         }
     ) {
-        // Connection pool selector (default 8, max 16)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Segments:",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary
-            )
-            listOf(4, 8, 12, 16).forEach { count ->
-                FilterChip(
-                    selected = preferredConnections == count,
-                    onClick = { onPreferredConnectionsChange(count) },
-                    label = { Text("$count", style = MaterialTheme.typography.labelSmall) }
+            item(key = "storage_card") {
+                DownloadStorageCard(
+                    storageConfig = storageConfig,
+                    storageInfo = storageInfo,
+                    totalDownloads = downloads.size,
+                    categoryCounts = categoryCounts,
+                    isMigrating = isMigrating,
+                    migrationSummary = migrationSummary,
+                    onOpenLocationPicker = { showLocationDialog = true },
+                    onRestoreDefault = onRestoreDefaultStorage,
+                    onOpenFolder = onOpenDownloadDirectory,
+                    onOpenStorageInfo = {
+                        onRefreshStorageInfo()
+                        showInfoDialog = true
+                    },
+                    onRequestMigration = { showMigrationDialog = true },
+                    onDismissMigrationSummary = onDismissMigrationSummary
                 )
             }
-        }
 
-        if (downloads.isEmpty()) {
-            GrowzerEmptyState(
-                icon = Icons.Outlined.Download,
-                title = "No Downloads",
-                description = "Files downloaded from webpages use dynamic HTTP Range segmentation with pause, resume, segment recovery, and verification."
-            )
-        } else {
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(downloads, key = { it.id }) { dl ->
+            item(key = "segment_pool") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Segments:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                    listOf(4, 8, 12, 16).forEach { count ->
+                        FilterChip(
+                            selected = preferredConnections == count,
+                            onClick = { onPreferredConnectionsChange(count) },
+                            label = { Text("$count", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            item(key = "category_filters") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(com.example.downloads.storage.DownloadCategoryFilter.entries) { filter ->
+                        val count = if (filter.category == null) downloads.size else (categoryCounts[filter.category] ?: 0)
+                        FilterChip(
+                            selected = selectedFilter == filter,
+                            onClick = { selectedFilter = filter },
+                            label = { Text("${filter.label} ($count)", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            if (filteredDownloads.isEmpty()) {
+                item(key = "empty_state") {
+                    GrowzerEmptyState(
+                        icon = Icons.Outlined.Download,
+                        title = if (downloads.isEmpty()) "No Downloads" else "No ${selectedFilter.label} Files",
+                        description = if (downloads.isEmpty()) {
+                            "Files downloaded from webpages use dynamic HTTP Range segmentation and are automatically organized into Archive, Media, Picture, and Other folders."
+                        } else {
+                            "Downloaded ${selectedFilter.label.lowercase(Locale.US)} files will appear here automatically."
+                        }
+                    )
+                }
+            } else {
+                items(filteredDownloads, key = { it.id }) { dl ->
                     val snap = liveSnapshots[dl.id]
                     val engineState = snap?.engineState ?: when (dl.status) {
                         DownloadEntity.STATUS_DOWNLOADING -> com.example.downloads.DownloadEngineState.DOWNLOADING
@@ -433,6 +521,8 @@ fun DownloadsSheet(
                     val progress = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                     val pct = (progress * 100f).toInt().coerceIn(0, 100)
                     val isExpanded = expandedIds.contains(dl.id)
+                    val category = com.example.downloads.storage.DownloadCategory.fromId(dl.category)
+                    val isPendingSave = snap?.isPendingPublish == true
                     val statusColor = when (engineState) {
                         com.example.downloads.DownloadEngineState.COMPLETED -> colors.accent
                         com.example.downloads.DownloadEngineState.FAILED -> colors.danger
@@ -464,8 +554,9 @@ fun DownloadsSheet(
                                     } else {
                                         UrlUtils.formatBytes(downloaded)
                                     }
+                                    val stateLabel = if (isPendingSave) "Save failed (file preserved)" else engineState.label
                                     Text(
-                                        text = "${engineState.label} · $sizeLabel",
+                                        text = "${category.folderName} · $stateLabel · $sizeLabel",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                                         color = statusColor
                                     )
@@ -521,7 +612,11 @@ fun DownloadsSheet(
                                     }
                                     com.example.downloads.DownloadEngineState.FAILED -> {
                                         IconButton(onClick = { onRetry(dl) }) {
-                                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Retry", tint = colors.accent)
+                                            Icon(
+                                                Icons.Outlined.PlayArrow,
+                                                contentDescription = if (isPendingSave) "Retry saving file" else "Retry",
+                                                tint = colors.accent
+                                            )
                                         }
                                         IconButton(onClick = { onDelete(dl) }) {
                                             Icon(Icons.Outlined.Delete, contentDescription = "Remove", tint = colors.textSecondary)
@@ -607,7 +702,7 @@ fun DownloadsSheet(
                             }
 
                             Text(
-                                text = dl.localPath,
+                                text = dl.displayPath ?: dl.localPath,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                                 color = colors.textSecondary,
                                 maxLines = 1,

@@ -13,6 +13,9 @@ import com.example.data.FilterSubscriptionEntity
 import com.example.data.WhitelistedDomainEntity
 import com.example.downloads.DownloadEngineConfig
 import com.example.downloads.DownloadLiveSnapshot
+import com.example.downloads.storage.DownloadStorageConfig
+import com.example.downloads.storage.MigrationSummary
+import com.example.downloads.storage.StorageDestinationInfo
 import com.example.localfile.LocalViewerState
 import com.example.privacy.adblock.AdBlockConfig
 import com.example.privacy.adblock.PrivacyStatsSnapshot
@@ -343,6 +346,10 @@ data class BrowserUiState(
     val pipState: PipVideoState = PipVideoState(),
     val downloadLiveSnapshots: Map<String, DownloadLiveSnapshot> = emptyMap(),
     val preferredDownloadConnections: Int = DownloadEngineConfig.DEFAULT_CONNECTIONS,
+    val downloadStorageConfig: DownloadStorageConfig = DownloadStorageConfig(),
+    val downloadStorageInfo: StorageDestinationInfo = StorageDestinationInfo(),
+    val isMigratingDownloads: Boolean = false,
+    val lastMigrationSummary: MigrationSummary? = null,
     val localViewerState: LocalViewerState? = null
 ) {
     val activeTab: BrowserTab?

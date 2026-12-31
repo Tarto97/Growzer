@@ -164,7 +164,10 @@ data class DownloadLiveSnapshot(
     val errorMessage: String? = null,
     val etag: String? = null,
     val lastModified: String? = null,
-    val lastCheckpointAt: Long = 0L
+    val lastCheckpointAt: Long = 0L,
+    val category: String = "other",
+    val storageMode: String = "growzer_default",
+    val isPendingPublish: Boolean = false
 ) {
     val progressFraction: Float
         get() = if (totalBytes > 0L) (bytesCommitted.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f

@@ -141,6 +141,13 @@ fun GrowzerBrowserScreen(
             viewModel.openLocalFileFromSaf(uri)
         }
     }
+    val openDocumentTreeLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.setCustomDownloadTree(uri)
+        }
+    }
 
     val addressBarContent: @Composable () -> Unit = {
         GrowzerAddressBar(
@@ -563,7 +570,18 @@ fun GrowzerBrowserScreen(
                 downloads = state.downloads,
                 liveSnapshots = state.downloadLiveSnapshots,
                 preferredConnections = state.preferredDownloadConnections,
+                storageConfig = state.downloadStorageConfig,
+                storageInfo = state.downloadStorageInfo,
+                isMigrating = state.isMigratingDownloads,
+                migrationSummary = state.lastMigrationSummary,
                 onPreferredConnectionsChange = { viewModel.setPreferredDownloadConnections(it) },
+                onSelectStorageMode = { viewModel.setDownloadStorageMode(it) },
+                onPickCustomDirectory = { openDocumentTreeLauncher.launch(null) },
+                onRestoreDefaultStorage = { viewModel.restoreDefaultDownloadStorage() },
+                onOpenDownloadDirectory = { viewModel.openDownloadDirectory() },
+                onRefreshStorageInfo = { viewModel.refreshDownloadStorageInfo() },
+                onMigrateLegacyDownloads = { viewModel.migrateLegacyDownloads() },
+                onDismissMigrationSummary = { viewModel.dismissMigrationSummary() },
                 onPause = { viewModel.pauseDownload(it) },
                 onResume = { viewModel.resumeDownload(it) },
                 onRetry = { viewModel.retryDownload(it) },
