@@ -63,6 +63,52 @@ data class DownloadEntity(
     }
 }
 
+@Entity(tableName = "download_tasks")
+data class DownloadTaskMetaEntity(
+    @PrimaryKey val downloadId: String,
+    val originalUrl: String,
+    val finalUrl: String,
+    val destinationPath: String,
+    val tempFilePath: String,
+    val fileName: String,
+    val mimeType: String,
+    val totalBytes: Long = -1L,
+    val supportsRanges: Boolean = false,
+    val etag: String? = null,
+    val lastModified: String? = null,
+    val expectedChecksum: String? = null,
+    val expectedChecksumAlgorithm: String? = null,
+    val preferredConnections: Int = 8,
+    val activeConnections: Int = 0,
+    val userAgent: String? = null,
+    val cookieHeader: String? = null,
+    val referer: String? = null,
+    val authHeader: String? = null,
+    val engineState: String = "PREPARING",
+    val verificationStatus: String = "PENDING",
+    val bytesCommitted: Long = 0L,
+    val lastCheckpointAt: Long = System.currentTimeMillis(),
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "download_segments",
+    indices = [Index(value = ["downloadId"])]
+)
+data class DownloadSegmentEntity(
+    @PrimaryKey val segmentId: String,
+    val downloadId: String,
+    val startOffset: Long,
+    val endOffset: Long,
+    val committedBytes: Long = 0L,
+    val status: String = "PENDING",
+    val retryCount: Int = 0,
+    val lastError: String? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "menu_config")
 data class MenuConfigEntity(
     @PrimaryKey val actionId: String,

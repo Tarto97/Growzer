@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to Growzer Browser are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- Introduced an independent, IDM-inspired advanced download engine (`com.example.downloads`) built on standard HTTP Range requests.
+- Added server capability detection using HTTP `HEAD` with a 1-byte `Range: bytes=0-0` `GET` fallback, capturing `Content-Length`, `Accept-Ranges`, `ETag`, `Last-Modified`, `Content-Disposition`, redirects, auth challenges, and optional checksum headers (`X-Checksum-Sha256`, `Digest`, `Content-MD5`).
+- Added dynamic exact byte-offset file segmentation supporting configurable 4/8/12/16 connections (default 8, max 16) with mid-download tail splitting of the largest remaining range and minimum segment size guards.
+- Added persistent Room v4 storage (`download_tasks` and `download_segments` via `MIGRATION_3_4`) with transactional metadata checkpoints and a single random-access `.growzerpart` temporary file using concurrent positional `FileChannel` writes.
+- Added intelligent Pause and Resume with `If-Range` / `ETag` / `Last-Modified` / `Content-Length` revalidation so valid downloaded bytes are preserved and incompatible remote resources are never merged.
+- Added automatic damaged-segment detection (`Content-Range` mismatch, short reads, I/O errors, or `INVALID` state) and range-only replacement with retry backoff without restarting valid completed segments.
+- Added launch-time crash/process-termination recovery (`restoreUnfinishedDownloads()`) reconciling persisted offsets with the physical `.growzerpart` file.
+- Added final byte-coverage verification, size verification, optional server checksum verification, and atomic rename to the final destination file.
+- Added `DownloadForegroundService` (`foregroundServiceType="dataSync"`) so active downloads continue across tab switches and app minimization.
+- Upgraded `DownloadsSheet` with live speed, ETA, active connection counts, multi-segment progress bar visualization, expandable per-segment byte-range details, connection selector chips, Retry, Share, Open, and SAF local file picker controls.
+- Added direct local file navigation for `file://` and authorized `content://` URIs with percent-decoding (spaces and special characters), path traversal checks, and private app storage confinement.
+- Added local media playback (MP4, WebM, 3GP, and runtime-dependent MKV/MOV video; MP3, WAV, OGG, M4A, AAC, FLAC, OPUS audio) via a token-gated virtual HTTPS origin (`LocalMediaServerBridge`) with true HTTP `Range` / `206 Partial Content` streaming while keeping global WebView `allowFileAccess` disabled.
+- Added built-in local document viewers (`LocalFileViewerSheet`) for PDF (native `PdfRenderer` with zoom), TXT, CSV (scrollable table + raw toggle), JSON (formatted + raw), XML (formatted + raw), and sandboxed HTML/HTM (JS off by default with opt-in toggle and blocked external/file requests).
+- Added Android Storage Access Framework (`ActivityResultContracts.OpenDocument`) integration with persistable read URI permissions and clear error states for denied, missing, or unsupported files.
+
+### Changed
+- Extended `UrlUtils` with `InputScheme` classification (`HTTP`, `HTTPS`, `FILE`, `CONTENT`, `INTERNAL`, `SEARCH`), `isLocalFileUri()`, and `decodeLocalDisplayName()` while preserving existing website and search normalization.
+- Upgraded `DownloadCoordinator` to delegate to `AdvancedDownloadEngine` while maintaining full backward compatibility with existing browser callers and routing DNS through `PrivateDnsManager`.
+- Updated `GrowzerAddressBar` to display a local-file indicator for `file://`, `content://`, and virtual local media sessions.
+- Updated `AndroidManifest.xml` with `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`, and the `dataSync` foreground service declaration (no broad storage permissions requested).
+
+### Fixed
+- Prevented global WebView file access exposure when opening local media and HTML documents by serving media through a token-gated virtual origin and rendering HTML inside a sandboxed viewer.
+- Prevented stale or incompatible remote bytes from being merged into resumed downloads when a server's `ETag`, `Last-Modified`, or `Content-Length` changes.
+
+## [1.0] - 2026-12-31
+
+### Added
+- Universal Advertisement, Popup & Intrusive Content Protection Engine (Automatic, Manual, and Smart modes).
+- Browser-level Private DNS (DoH/DoT) & Control D integration with local loopback proxy bridge and DNS diagnostics.
+- Modular Ad Blocking & Filter Subscription Engine with Room v3 persistence and Privacy Dashboard metrics.
+- Native Userscript Manager with nonce-gated bridge, permission review dialog, and isolated storage.
+- Customizable homepage dashboard, top/bottom address bar placement, and floating 3-page action menu.
+- Smart tab closing, parent-tab back navigation, and order-preserving session persistence.
+- Native video-focused Picture-in-Picture isolation with `RemoteAction` play/pause controls.
+- Hardened APK/AAB signing verification workflow and automated release patch catalog.
+- Comprehensive functional audit report and targeted reliability fixes (`NetworkErrorClassifier`, sinkhole `403` accounting, `clearProxyOverride` shutdown ordering, QR scanner lifecycle/YUV stride fixes, and `DOCUMENT_IDLE` navigation guard).

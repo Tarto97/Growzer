@@ -63,10 +63,39 @@ object UrlUtils {
 
     fun isSecureUrl(url: String): Boolean = url.startsWith("https://", ignoreCase = true)
 
+    fun isLocalFileUri(url: String): Boolean =
+        url.startsWith("file://", ignoreCase = true) ||
+            url.startsWith("file:/", ignoreCase = true) ||
+            url.startsWith("content://", ignoreCase = true)
+
     fun isInternalUrl(url: String): Boolean = url == GROWZER_HOME_URL || url.startsWith("growzer://")
+
+    enum class InputScheme { HTTP, HTTPS, FILE, CONTENT, INTERNAL, SEARCH }
+
+    fun classifyInput(rawInput: String): InputScheme {
+        val trimmed = rawInput.trim()
+        return when {
+            trimmed.isEmpty() || trimmed.equals("growzer://home", true) || trimmed.equals("about:blank", true) -> InputScheme.INTERNAL
+            trimmed.startsWith("https://", ignoreCase = true) -> InputScheme.HTTPS
+            trimmed.startsWith("http://", ignoreCase = true) -> InputScheme.HTTP
+            trimmed.startsWith("file://", ignoreCase = true) || trimmed.startsWith("file:/", ignoreCase = true) -> InputScheme.FILE
+            trimmed.startsWith("content://", ignoreCase = true) -> InputScheme.CONTENT
+            else -> InputScheme.SEARCH
+        }
+    }
+
+    fun decodeLocalDisplayName(url: String): String {
+        return try {
+            val raw = url.substringAfterLast('/').substringBefore('?').substringBefore('#')
+            java.net.URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8").ifBlank { url }
+        } catch (_: Exception) {
+            url.substringAfterLast('/').ifBlank { url }
+        }
+    }
 
     fun formatDisplayUrl(url: String): String {
         if (isInternalUrl(url)) return ""
+        if (isLocalFileUri(url)) return decodeLocalDisplayName(url)
         return url.removePrefix("https://").removePrefix("http://").removeSuffix("/")
     }
 

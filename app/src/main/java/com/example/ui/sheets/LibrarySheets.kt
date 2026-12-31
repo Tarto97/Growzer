@@ -347,24 +347,71 @@ fun HistorySheet(
 @Composable
 fun DownloadsSheet(
     downloads: List<DownloadEntity>,
+    liveSnapshots: Map<String, com.example.downloads.DownloadLiveSnapshot> = emptyMap(),
+    preferredConnections: Int = com.example.downloads.DownloadEngineConfig.DEFAULT_CONNECTIONS,
+    onPreferredConnectionsChange: (Int) -> Unit = {},
     onPause: (String) -> Unit,
     onResume: (DownloadEntity) -> Unit,
+    onRetry: (DownloadEntity) -> Unit = onResume,
     onCancel: (DownloadEntity) -> Unit,
     onOpen: (DownloadEntity) -> Unit,
+    onShare: (DownloadEntity) -> Unit = {},
     onDelete: (DownloadEntity) -> Unit,
+    onPickLocalFile: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val colors = GrowzerThemeTokens.colors
+    var expandedIds by remember { mutableStateOf(setOf<String>()) }
+    val activeCount = remember(downloads, liveSnapshots) {
+        downloads.count { dl ->
+            val snap = liveSnapshots[dl.id]
+            snap?.engineState?.isActive == true || dl.status == DownloadEntity.STATUS_DOWNLOADING
+        }
+    }
+
     GrowzerOverlayScreen(
         title = "Downloads",
-        subtitle = "${downloads.size} files in app storage",
-        onClose = onClose
+        subtitle = if (activeCount > 0) "$activeCount active · ${downloads.size} total" else "${downloads.size} files in app storage",
+        onClose = onClose,
+        headerActions = {
+            if (onPickLocalFile != null) {
+                IconButton(onClick = onPickLocalFile) {
+                    Icon(
+                        Icons.Outlined.FolderSpecial,
+                        contentDescription = stringResource(R.string.cd_open_local_file),
+                        tint = colors.accent
+                    )
+                }
+            }
+        }
     ) {
+        // Connection pool selector (default 8, max 16)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "Segments:",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary
+            )
+            listOf(4, 8, 12, 16).forEach { count ->
+                FilterChip(
+                    selected = preferredConnections == count,
+                    onClick = { onPreferredConnectionsChange(count) },
+                    label = { Text("$count", style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+        }
+
         if (downloads.isEmpty()) {
             GrowzerEmptyState(
                 icon = Icons.Outlined.Download,
                 title = "No Downloads",
-                description = "Files downloaded from webpages appear here with pause, resume, and open controls."
+                description = "Files downloaded from webpages use dynamic HTTP Range segmentation with pause, resume, segment recovery, and verification."
             )
         } else {
             LazyColumn(
@@ -372,10 +419,35 @@ fun DownloadsSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(downloads, key = { it.id }) { dl ->
-                    val progress = if (dl.totalBytes > 0L) (dl.bytesDownloaded.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                    val snap = liveSnapshots[dl.id]
+                    val engineState = snap?.engineState ?: when (dl.status) {
+                        DownloadEntity.STATUS_DOWNLOADING -> com.example.downloads.DownloadEngineState.DOWNLOADING
+                        DownloadEntity.STATUS_PAUSED -> com.example.downloads.DownloadEngineState.PAUSED
+                        DownloadEntity.STATUS_COMPLETED -> com.example.downloads.DownloadEngineState.COMPLETED
+                        DownloadEntity.STATUS_FAILED -> com.example.downloads.DownloadEngineState.FAILED
+                        DownloadEntity.STATUS_CANCELLED -> com.example.downloads.DownloadEngineState.CANCELLED
+                        else -> com.example.downloads.DownloadEngineState.PREPARING
+                    }
+                    val total = snap?.totalBytes?.takeIf { it > 0L } ?: dl.totalBytes
+                    val downloaded = snap?.bytesCommitted ?: dl.bytesDownloaded
+                    val progress = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    val pct = (progress * 100f).toInt().coerceIn(0, 100)
+                    val isExpanded = expandedIds.contains(dl.id)
+                    val statusColor = when (engineState) {
+                        com.example.downloads.DownloadEngineState.COMPLETED -> colors.accent
+                        com.example.downloads.DownloadEngineState.FAILED -> colors.danger
+                        com.example.downloads.DownloadEngineState.RECOVERING_SEGMENT -> colors.warning
+                        com.example.downloads.DownloadEngineState.PAUSED -> colors.warning
+                        else -> colors.textSecondary
+                    }
+
                     GrowzerCard {
                         Column(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier
+                                .clickable {
+                                    expandedIds = if (isExpanded) expandedIds - dl.id else expandedIds + dl.id
+                                }
+                                .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -387,23 +459,40 @@ fun DownloadsSheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    val sizeLabel = if (dl.totalBytes > 0L) {
-                                        "${UrlUtils.formatBytes(dl.bytesDownloaded)} / ${UrlUtils.formatBytes(dl.totalBytes)}"
+                                    val sizeLabel = if (total > 0L) {
+                                        "${UrlUtils.formatBytes(downloaded)} / ${UrlUtils.formatBytes(total)} ($pct%)"
                                     } else {
-                                        UrlUtils.formatBytes(dl.bytesDownloaded)
+                                        UrlUtils.formatBytes(downloaded)
                                     }
                                     Text(
-                                        text = "${dl.status} · $sizeLabel",
+                                        text = "${engineState.label} · $sizeLabel",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                                        color = when (dl.status) {
-                                            DownloadEntity.STATUS_COMPLETED -> colors.accent
-                                            DownloadEntity.STATUS_FAILED -> colors.danger
-                                            else -> colors.textSecondary
-                                        }
+                                        color = statusColor
                                     )
+                                    if (snap != null && (engineState.isActive || snap.recoveringCount > 0)) {
+                                        val speedTxt = if (snap.speedBytesPerSec > 0L) "${UrlUtils.formatBytes(snap.speedBytesPerSec)}/s" else "Measuring…"
+                                        val etaTxt = snap.etaSeconds?.let { formatEtaShort(it) } ?: "—"
+                                        val connTxt = if (snap.supportsRanges) {
+                                            "${snap.activeConnections}/${snap.preferredConnections} conns"
+                                        } else {
+                                            "Single stream"
+                                        }
+                                        val recoverTxt = if (snap.recoveringCount > 0) " · Recovering ${snap.recoveringCount}" else ""
+                                        Text(
+                                            text = "$speedTxt · ETA $etaTxt · $connTxt$recoverTxt",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                            color = colors.textSecondary
+                                        )
+                                    }
                                 }
-                                when (dl.status) {
-                                    DownloadEntity.STATUS_DOWNLOADING -> {
+                                when (engineState) {
+                                    com.example.downloads.DownloadEngineState.DETECTING_SERVER,
+                                    com.example.downloads.DownloadEngineState.PREPARING,
+                                    com.example.downloads.DownloadEngineState.DOWNLOADING,
+                                    com.example.downloads.DownloadEngineState.RESUMING,
+                                    com.example.downloads.DownloadEngineState.RECOVERING_SEGMENT,
+                                    com.example.downloads.DownloadEngineState.MERGING,
+                                    com.example.downloads.DownloadEngineState.VERIFYING -> {
                                         IconButton(onClick = { onPause(dl.id) }) {
                                             Icon(Icons.Outlined.Pause, contentDescription = "Pause", tint = colors.accent)
                                         }
@@ -411,7 +500,7 @@ fun DownloadsSheet(
                                             Icon(Icons.Outlined.Close, contentDescription = "Cancel", tint = colors.danger)
                                         }
                                     }
-                                    DownloadEntity.STATUS_PAUSED -> {
+                                    com.example.downloads.DownloadEngineState.PAUSED -> {
                                         IconButton(onClick = { onResume(dl) }) {
                                             Icon(Icons.Outlined.PlayArrow, contentDescription = "Resume", tint = colors.accent)
                                         }
@@ -419,29 +508,104 @@ fun DownloadsSheet(
                                             Icon(Icons.Outlined.Close, contentDescription = "Cancel", tint = colors.danger)
                                         }
                                     }
-                                    DownloadEntity.STATUS_COMPLETED -> {
+                                    com.example.downloads.DownloadEngineState.COMPLETED -> {
                                         IconButton(onClick = { onOpen(dl) }) {
                                             Icon(Icons.Outlined.OpenInNew, contentDescription = "Open file", tint = colors.accent)
                                         }
+                                        IconButton(onClick = { onShare(dl) }) {
+                                            Icon(Icons.Outlined.FileUpload, contentDescription = "Share file", tint = colors.textSecondary)
+                                        }
                                         IconButton(onClick = { onDelete(dl) }) {
-                                            Icon(Icons.Outlined.Delete, contentDescription = "Delete", tint = colors.textSecondary)
+                                            Icon(Icons.Outlined.Delete, contentDescription = "Remove", tint = colors.textSecondary)
                                         }
                                     }
-                                    else -> {
+                                    com.example.downloads.DownloadEngineState.FAILED -> {
+                                        IconButton(onClick = { onRetry(dl) }) {
+                                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Retry", tint = colors.accent)
+                                        }
                                         IconButton(onClick = { onDelete(dl) }) {
-                                            Icon(Icons.Outlined.Delete, contentDescription = "Delete", tint = colors.textSecondary)
+                                            Icon(Icons.Outlined.Delete, contentDescription = "Remove", tint = colors.textSecondary)
+                                        }
+                                    }
+                                    com.example.downloads.DownloadEngineState.CANCELLED -> {
+                                        IconButton(onClick = { onRetry(dl) }) {
+                                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Restart", tint = colors.accent)
+                                        }
+                                        IconButton(onClick = { onDelete(dl) }) {
+                                            Icon(Icons.Outlined.Delete, contentDescription = "Remove", tint = colors.textSecondary)
                                         }
                                     }
                                 }
                             }
-                            if (dl.status == DownloadEntity.STATUS_DOWNLOADING || dl.status == DownloadEntity.STATUS_PAUSED) {
-                                LinearProgressIndicator(
-                                    progress = { progress },
-                                    color = colors.accent,
-                                    trackColor = colors.surfaceSecondary,
-                                    modifier = Modifier.fillMaxWidth()
+
+                            // Multi-segment progress visualization
+                            val segments = snap?.segments.orEmpty()
+                            if (engineState != com.example.downloads.DownloadEngineState.COMPLETED &&
+                                engineState != com.example.downloads.DownloadEngineState.CANCELLED
+                            ) {
+                                if (segments.size > 1 && total > 0L) {
+                                    SegmentProgressBar(
+                                        segments = segments,
+                                        totalBytes = total,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(10.dp)
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        color = if (engineState == com.example.downloads.DownloadEngineState.FAILED) colors.danger else colors.accent,
+                                        trackColor = colors.surfaceSecondary,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            val err = snap?.errorMessage ?: dl.errorMessage
+                            if (!err.isNullOrBlank()) {
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.danger,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+
+                            if (snap != null && engineState == com.example.downloads.DownloadEngineState.COMPLETED) {
+                                Text(
+                                    text = snap.verificationStatus.label + if (snap.supportsRanges) " · ${segments.size} segments" else " · Single stream",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                    color = colors.accent
+                                )
+                            }
+
+                            // Expandable per-segment byte-range breakdown
+                            if (isExpanded && segments.isNotEmpty()) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(top = 4.dp)
+                                ) {
+                                    segments.forEachIndexed { idx, seg ->
+                                        val segPct = (seg.progressFraction * 100f).toInt()
+                                        val retryTxt = if (seg.retryCount > 0) " · r${seg.retryCount}" else ""
+                                        Text(
+                                            text = "S${idx + 1} [${UrlUtils.formatBytes(seg.startOffset)}–${UrlUtils.formatBytes(seg.endOffset)}] ${seg.status.label} $segPct%$retryTxt",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                            color = when (seg.status) {
+                                                com.example.downloads.SegmentStatus.COMPLETED -> colors.accent
+                                                com.example.downloads.SegmentStatus.INVALID,
+                                                com.example.downloads.SegmentStatus.FAILED -> colors.danger
+                                                com.example.downloads.SegmentStatus.RECOVERING -> colors.warning
+                                                else -> colors.textSecondary
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
                             Text(
                                 text = dl.localPath,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
@@ -455,6 +619,67 @@ fun DownloadsSheet(
             }
         }
     }
+}
+
+@Composable
+private fun SegmentProgressBar(
+    segments: List<com.example.downloads.SegmentState>,
+    totalBytes: Long,
+    modifier: Modifier = Modifier
+) {
+    val colors = GrowzerThemeTokens.colors
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        if (totalBytes <= 0L || segments.isEmpty()) return@Canvas
+        val w = size.width
+        val h = size.height
+        val corner = androidx.compose.ui.geometry.CornerRadius(h / 2f, h / 2f)
+        drawRoundRect(
+            color = colors.surfaceSecondary,
+            size = size,
+            cornerRadius = corner
+        )
+        segments.forEach { seg ->
+            val left = (seg.startOffset.toFloat() / totalBytes.toFloat()) * w
+            val segW = (seg.totalLength.toFloat() / totalBytes.toFloat()) * w
+            val doneW = segW * seg.progressFraction
+            val fillColor = when (seg.status) {
+                com.example.downloads.SegmentStatus.COMPLETED -> colors.accent
+                com.example.downloads.SegmentStatus.DOWNLOADING -> colors.accent.copy(alpha = 0.85f)
+                com.example.downloads.SegmentStatus.RECOVERING -> colors.warning
+                com.example.downloads.SegmentStatus.INVALID,
+                com.example.downloads.SegmentStatus.FAILED -> colors.danger
+                com.example.downloads.SegmentStatus.PAUSED -> colors.warning.copy(alpha = 0.65f)
+                com.example.downloads.SegmentStatus.PENDING -> colors.surfaceSecondary
+            }
+            if (doneW > 0.5f) {
+                drawRect(
+                    color = fillColor,
+                    topLeft = androidx.compose.ui.geometry.Offset(left, 0f),
+                    size = androidx.compose.ui.geometry.Size(doneW.coerceAtMost(w - left), h)
+                )
+            }
+            // Subtle separator tick between segments
+            if (left > 1f) {
+                drawLine(
+                    color = colors.bg.copy(alpha = 0.65f),
+                    start = androidx.compose.ui.geometry.Offset(left, 0f),
+                    end = androidx.compose.ui.geometry.Offset(left, h),
+                    strokeWidth = 1.2f
+                )
+            }
+        }
+    }
+}
+
+private fun formatEtaShort(seconds: Long): String {
+    if (seconds < 0L) return "—"
+    if (seconds < 60L) return "${seconds}s"
+    val mins = seconds / 60L
+    val remSec = seconds % 60L
+    if (mins < 60L) return "${mins}m ${remSec}s"
+    val hrs = mins / 60L
+    val remMin = mins % 60L
+    return "${hrs}h ${remMin}m"
 }
 
 @Composable

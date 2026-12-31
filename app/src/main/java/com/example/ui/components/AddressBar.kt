@@ -358,6 +358,12 @@ fun GrowzerAddressBar(
                             tint = colors.danger,
                             modifier = Modifier.size(18.dp)
                         )
+                        UrlUtils.isLocalFileUri(url) || url.startsWith("https://${com.example.localfile.StorageAccessManager.VIRTUAL_MEDIA_HOST}/", true) -> Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = stringResource(R.string.cd_security_local),
+                            tint = colors.accent,
+                            modifier = Modifier.size(17.dp)
+                        )
                         UrlUtils.isSecureUrl(url) -> Icon(
                             imageVector = Icons.Outlined.Lock,
                             contentDescription = stringResource(R.string.cd_security_secure),

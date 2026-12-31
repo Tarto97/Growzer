@@ -11,6 +11,9 @@ import com.example.data.SavedPageEntity
 import com.example.data.SitePolicyEntity
 import com.example.data.FilterSubscriptionEntity
 import com.example.data.WhitelistedDomainEntity
+import com.example.downloads.DownloadEngineConfig
+import com.example.downloads.DownloadLiveSnapshot
+import com.example.localfile.LocalViewerState
 import com.example.privacy.adblock.AdBlockConfig
 import com.example.privacy.adblock.PrivacyStatsSnapshot
 import com.example.privacy.dns.DnsConfig
@@ -260,7 +263,8 @@ enum class ActiveSheet {
     DNS_DIAGNOSTICS,
     POPUP_PROTECTION,
     USERSCRIPTS,
-    BROWSER_LAYOUT
+    BROWSER_LAYOUT,
+    LOCAL_FILE_VIEWER
 }
 
 data class FindInPageState(
@@ -336,7 +340,10 @@ data class BrowserUiState(
     val userscriptMenuCommands: List<UserscriptMenuCommand> = emptyList(),
     val pendingUserscriptInstall: PendingUserscriptInstall? = null,
     val isCheckingScriptUpdates: Boolean = false,
-    val pipState: PipVideoState = PipVideoState()
+    val pipState: PipVideoState = PipVideoState(),
+    val downloadLiveSnapshots: Map<String, DownloadLiveSnapshot> = emptyMap(),
+    val preferredDownloadConnections: Int = DownloadEngineConfig.DEFAULT_CONNECTIONS,
+    val localViewerState: LocalViewerState? = null
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()

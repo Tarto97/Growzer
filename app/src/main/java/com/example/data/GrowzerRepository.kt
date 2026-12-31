@@ -128,6 +128,21 @@ class GrowzerRepository(
     suspend fun deleteDownload(id: String) = db.downloadDao().deleteById(id)
     suspend fun clearFinishedDownloads() = db.downloadDao().clearFinished()
 
+    fun observeAllDownloadSegments(): Flow<List<DownloadSegmentEntity>> =
+        db.downloadSegmentDao().observeAllSegments()
+    suspend fun getDownloadTaskMeta(downloadId: String): DownloadTaskMetaEntity? =
+        db.downloadSegmentDao().getTaskMeta(downloadId)
+    suspend fun getUnfinishedDownloadTasks(): List<DownloadTaskMetaEntity> =
+        db.downloadSegmentDao().getUnfinishedTaskMetas()
+    suspend fun getDownloadSegments(downloadId: String): List<DownloadSegmentEntity> =
+        db.downloadSegmentDao().getSegments(downloadId)
+    suspend fun checkpointDownloadTaskAndSegments(
+        meta: DownloadTaskMetaEntity,
+        segments: List<DownloadSegmentEntity>
+    ) = db.downloadSegmentDao().checkpointTaskAndSegments(meta, segments)
+    suspend fun deleteDownloadMetadata(downloadId: String) =
+        db.downloadSegmentDao().deleteDownloadMetadata(downloadId)
+
     suspend fun saveMenuConfigs(items: List<MenuConfigEntity>) = db.menuConfigDao().upsertAll(items)
     suspend fun resetMenuConfigs() = db.menuConfigDao().clearAll()
 

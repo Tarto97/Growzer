@@ -88,6 +88,7 @@ import com.example.ui.sheets.DownloadsSheet
 import com.example.ui.sheets.FilterListsSheet
 import com.example.ui.sheets.HistorySheet
 import com.example.ui.sheets.HomepageCustomizeSheet
+import com.example.ui.sheets.LocalFileViewerSheet
 import com.example.ui.sheets.LocalOverlayBackState
 import com.example.ui.sheets.MarkedAdsSheet
 import com.example.ui.sheets.NetworkLogSheet
@@ -133,6 +134,13 @@ fun GrowzerBrowserScreen(
     val sheetStateHolder = rememberSaveableStateHolder()
     val layoutConfig = state.layoutConfig
     val isBottomAddressBar = layoutConfig.addressBarPosition == AddressBarPosition.BOTTOM
+    val openDocumentLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.openLocalFileFromSaf(uri)
+        }
+    }
 
     val addressBarContent: @Composable () -> Unit = {
         GrowzerAddressBar(
@@ -553,11 +561,17 @@ fun GrowzerBrowserScreen(
 
             ActiveSheet.DOWNLOADS -> DownloadsSheet(
                 downloads = state.downloads,
+                liveSnapshots = state.downloadLiveSnapshots,
+                preferredConnections = state.preferredDownloadConnections,
+                onPreferredConnectionsChange = { viewModel.setPreferredDownloadConnections(it) },
                 onPause = { viewModel.pauseDownload(it) },
                 onResume = { viewModel.resumeDownload(it) },
+                onRetry = { viewModel.retryDownload(it) },
                 onCancel = { viewModel.cancelDownload(it) },
                 onOpen = { viewModel.openDownload(it) },
+                onShare = { viewModel.shareDownload(it) },
                 onDelete = { viewModel.deleteDownload(it) },
+                onPickLocalFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
                 onClose = { viewModel.closeSheet() }
             )
 
@@ -816,6 +830,19 @@ fun GrowzerBrowserScreen(
                 onRunMenuCommand = { viewModel.runUserscriptMenuCommand(it) },
                 onClose = { viewModel.closeSheet() }
             )
+
+            ActiveSheet.LOCAL_FILE_VIEWER -> {
+                val viewerState = state.localViewerState
+                if (viewerState != null) {
+                    LocalFileViewerSheet(
+                        viewerState = viewerState,
+                        onOpenExternal = { uri, mime -> viewModel.openLocalExternally(uri, mime) },
+                        onPickWithSaf = { openDocumentLauncher.launch(arrayOf("*/*")) },
+                        onToggleHtmlJs = { enabled -> viewModel.toggleLocalHtmlJs(enabled) },
+                        onClose = { viewModel.closeSheet() }
+                    )
+                }
+            }
 
             ActiveSheet.NONE -> Unit
                     }

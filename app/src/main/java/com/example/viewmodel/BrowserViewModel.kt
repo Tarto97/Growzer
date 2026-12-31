@@ -90,6 +90,13 @@ import com.example.privacy.dns.LocalDnsFilterModule
 import com.example.privacy.dns.LocalDnsProxyServer
 import com.example.core.AddressBarPosition
 import com.example.core.BrowserLayoutConfig
+import com.example.localfile.LocalFileAccessResult
+import com.example.localfile.LocalFileCategory
+import com.example.localfile.LocalFileResolver
+import com.example.localfile.LocalFileSourceType
+import com.example.localfile.LocalMediaServerBridge
+import com.example.localfile.LocalViewerState
+import com.example.localfile.StorageAccessManager
 import com.example.privacy.dns.PrivateDnsManager
 import com.example.privacy.dns.WebViewDnsProxyBridge
 import com.example.privacy.popup.AdClassification
@@ -157,6 +164,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val userscriptStore = UserscriptStorageStore(File(application.filesDir, "userscripts"))
     val userscriptUpdater = UserscriptUpdateManager(httpClientProvider = { dnsManager.controlledHttpClient })
     private val downloadCoordinator = DownloadCoordinator(application, repository, viewModelScope, dnsManager)
+    val localFileResolver = LocalFileResolver(application)
+    val storageAccessManager = StorageAccessManager(application)
+    val localMediaBridge = LocalMediaServerBridge(application, storageAccessManager)
     val userscriptEngine: UserscriptExecutionEngine = UserscriptExecutionEngine(
         storageStore = userscriptStore,
         scope = viewModelScope,
@@ -239,6 +249,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         observeRepository()
         restoreSessionOrCreateInitialTab()
+        downloadCoordinator.restoreUnfinished()
     }
 
     private fun observeRepository() {
@@ -369,6 +380,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.downloads.collect { items ->
                 _uiState.update { it.copy(downloads = items) }
+            }
+        }
+        viewModelScope.launch {
+            downloadCoordinator.liveSnapshots.collect { snaps ->
+                _uiState.update { it.copy(downloadLiveSnapshots = snaps) }
             }
         }
         viewModelScope.launch {
@@ -518,7 +534,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     url = url,
                     contentDisposition = contentDisposition,
                     mimeType = mimeType,
-                    userAgent = userAgent
+                    userAgent = userAgent,
+                    referer = wv.url
                 ) { msg -> showStatus(msg) }
             }
         }
@@ -795,6 +812,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             ): WebResourceResponse? {
                 if (view != null && webViews[tabId] !== view) return null
                 val reqUrl = request?.url?.toString() ?: return null
+                // Serve Growzer's token-gated virtual local media origin BEFORE DNS/AdBlock interception
+                if (localMediaBridge.isVirtualMediaUrl(reqUrl)) {
+                    return localMediaBridge.intercept(request)
+                }
                 if (!reqUrl.startsWith("http://", true) && !reqUrl.startsWith("https://", true)) {
                     return null
                 }
@@ -1288,6 +1309,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun navigateTabToUrl(tabId: String, url: String) {
         val isHomeTarget = url == GROWZER_HOME_URL || url.isBlank()
         val resolvedUrl = if (isHomeTarget) GROWZER_HOME_URL else url
+
+        // Intercept file:// and content:// local URIs through Growzer's secure local file layer
+        if (!isHomeTarget && UrlUtils.isLocalFileUri(resolvedUrl)) {
+            openLocalUri(tabId, resolvedUrl, sourceHint = null)
+            return
+        }
+
         val host = UrlUtils.extractHost(resolvedUrl)
         val policy = _uiState.value.sitePolicies.firstOrNull { it.host.equals(host, ignoreCase = true) }
         updateTab(tabId) {
@@ -1319,6 +1347,96 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         persistTabs()
+    }
+
+    fun openLocalUri(tabId: String? = null, rawUri: String, sourceHint: LocalFileSourceType? = null) {
+        val targetTabId = tabId ?: _uiState.value.activeTab?.id ?: return
+        val result = localFileResolver.resolve(rawUri, sourceHint)
+        when (result) {
+            is LocalFileAccessResult.Ready -> {
+                val entry = result.entry
+                if (entry.category == LocalFileCategory.VIDEO || entry.category == LocalFileCategory.AUDIO) {
+                    // Stream via token-gated virtual HTTPS origin so global allowFileAccess stays false
+                    val session = storageAccessManager.registerMediaSession(entry)
+                    updateTab(targetTabId) {
+                        it.copy(
+                            url = session.playerUrl,
+                            title = entry.displayName,
+                            isLoading = true,
+                            progress = 10,
+                            isSslError = false,
+                            hasActiveVideo = entry.category == LocalFileCategory.VIDEO,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    }
+                    webViews[targetTabId]?.let { wv ->
+                        vendor.navigate(wv, session.playerUrl)
+                    }
+                    if (_uiState.value.activeSheet == ActiveSheet.LOCAL_FILE_VIEWER) {
+                        closeSheet()
+                    }
+                    showStatus("Playing local ${entry.category.label.lowercase()}: ${entry.displayName}")
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            localViewerState = LocalViewerState(
+                                uriString = entry.uriString,
+                                accessResult = result,
+                                allowLocalHtmlJs = false
+                            )
+                        )
+                    }
+                    openSheet(ActiveSheet.LOCAL_FILE_VIEWER)
+                }
+            }
+            else -> {
+                _uiState.update {
+                    it.copy(
+                        localViewerState = LocalViewerState(
+                            uriString = rawUri,
+                            accessResult = result,
+                            allowLocalHtmlJs = false
+                        )
+                    )
+                }
+                openSheet(ActiveSheet.LOCAL_FILE_VIEWER)
+            }
+        }
+    }
+
+    fun openLocalFileFromSaf(uri: Uri) {
+        storageAccessManager.takePersistableReadPermission(uri)
+        openLocalUri(
+            tabId = _uiState.value.activeTab?.id,
+            rawUri = uri.toString(),
+            sourceHint = LocalFileSourceType.SAF_PICKER
+        )
+    }
+
+    fun toggleLocalHtmlJs(enabled: Boolean) {
+        _uiState.update { state ->
+            state.copy(localViewerState = state.localViewerState?.copy(allowLocalHtmlJs = enabled))
+        }
+    }
+
+    fun openLocalExternally(uriString: String, mimeType: String) {
+        val ctx = getApplication<Application>()
+        try {
+            val parsed = Uri.parse(uriString)
+            val finalUri = if (parsed.scheme.equals("file", ignoreCase = true)) {
+                val file = File(parsed.path.orEmpty())
+                androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            } else {
+                parsed
+            }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(finalUri, mimeType.ifBlank { "*/*" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        } catch (_: Exception) {
+            showStatus("No external app available for this file")
+        }
     }
 
     fun createNewTab(
@@ -3185,17 +3303,36 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun pauseDownload(id: String) = downloadCoordinator.pauseDownload(id)
     fun resumeDownload(entity: DownloadEntity) = downloadCoordinator.resumeDownload(entity)
+    fun retryDownload(entity: DownloadEntity) = downloadCoordinator.retryDownload(entity)
     fun cancelDownload(entity: DownloadEntity) = downloadCoordinator.cancelDownload(entity)
+    fun setPreferredDownloadConnections(count: Int) {
+        val clamped = count.coerceIn(1, com.example.downloads.DownloadEngineConfig.MAX_CONNECTIONS)
+        downloadCoordinator.preferredConnections = clamped
+        _uiState.update { it.copy(preferredDownloadConnections = clamped) }
+        showStatus("Default download segments: $clamped")
+    }
+    fun shareDownload(entity: DownloadEntity) {
+        if (!downloadCoordinator.shareDownload(entity)) {
+            showStatus("Cannot share ${entity.fileName}")
+        }
+    }
     fun openDownload(entity: DownloadEntity) {
+        val file = File(entity.localPath)
+        if (!file.exists()) {
+            showStatus("File missing: ${entity.fileName}")
+            return
+        }
+        val localResult = localFileResolver.resolve(file.toURI().toString())
+        if (localResult is LocalFileAccessResult.Ready) {
+            openLocalUri(rawUri = file.toURI().toString(), sourceHint = LocalFileSourceType.FILE_URI)
+            return
+        }
         if (!downloadCoordinator.openDownload(entity)) {
             showStatus("No app available to open ${entity.fileName}")
         }
     }
     fun deleteDownload(entity: DownloadEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            File(entity.localPath).delete()
-            repository.deleteDownload(entity.id)
-        }
+        downloadCoordinator.removeFromHistory(entity, deleteFile = true)
     }
     private fun recordNetworkLogEvent(entry: NetworkLogEntry) {
         _uiState.update { state ->
@@ -4048,6 +4185,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         exitCustomVideoFullscreenInternal(invokeCallback = true)
+        storageAccessManager.clearAllSessions()
         webViewDnsBridge.clear()
         tts?.shutdown()
         webViews.values.forEach { wv ->

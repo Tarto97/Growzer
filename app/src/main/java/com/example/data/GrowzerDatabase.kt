@@ -21,9 +21,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MarkedAdEntity::class,
         FilterSubscriptionEntity::class,
         WhitelistedDomainEntity::class,
-        PrivacyStatsEntity::class
+        PrivacyStatsEntity::class,
+        DownloadTaskMetaEntity::class,
+        DownloadSegmentEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class GrowzerDatabase : RoomDatabase() {
@@ -40,6 +42,7 @@ abstract class GrowzerDatabase : RoomDatabase() {
     abstract fun filterSubscriptionDao(): FilterSubscriptionDao
     abstract fun whitelistedDomainDao(): WhitelistedDomainDao
     abstract fun privacyStatsDao(): PrivacyStatsDao
+    abstract fun downloadSegmentDao(): DownloadSegmentDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -129,6 +132,61 @@ abstract class GrowzerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `download_tasks` (
+                        `downloadId` TEXT NOT NULL PRIMARY KEY,
+                        `originalUrl` TEXT NOT NULL,
+                        `finalUrl` TEXT NOT NULL,
+                        `destinationPath` TEXT NOT NULL,
+                        `tempFilePath` TEXT NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `totalBytes` INTEGER NOT NULL,
+                        `supportsRanges` INTEGER NOT NULL,
+                        `etag` TEXT,
+                        `lastModified` TEXT,
+                        `expectedChecksum` TEXT,
+                        `expectedChecksumAlgorithm` TEXT,
+                        `preferredConnections` INTEGER NOT NULL,
+                        `activeConnections` INTEGER NOT NULL,
+                        `userAgent` TEXT,
+                        `cookieHeader` TEXT,
+                        `referer` TEXT,
+                        `authHeader` TEXT,
+                        `engineState` TEXT NOT NULL,
+                        `verificationStatus` TEXT NOT NULL,
+                        `bytesCommitted` INTEGER NOT NULL,
+                        `lastCheckpointAt` INTEGER NOT NULL,
+                        `errorMessage` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `download_segments` (
+                        `segmentId` TEXT NOT NULL PRIMARY KEY,
+                        `downloadId` TEXT NOT NULL,
+                        `startOffset` INTEGER NOT NULL,
+                        `endOffset` INTEGER NOT NULL,
+                        `committedBytes` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `retryCount` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_download_segments_downloadId` ON `download_segments` (`downloadId`)"
+                )
+            }
+        }
+
         @Volatile
         private var instance: GrowzerDatabase? = null
 
@@ -139,7 +197,7 @@ abstract class GrowzerDatabase : RoomDatabase() {
                     GrowzerDatabase::class.java,
                     "growzer_browser.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

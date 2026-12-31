@@ -86,6 +86,57 @@ interface DownloadDao {
 }
 
 @Dao
+interface DownloadSegmentDao {
+    @Query("SELECT * FROM download_tasks WHERE downloadId = :downloadId LIMIT 1")
+    suspend fun getTaskMeta(downloadId: String): DownloadTaskMetaEntity?
+
+    @Query("SELECT * FROM download_tasks ORDER BY createdAt DESC")
+    suspend fun getAllTaskMetas(): List<DownloadTaskMetaEntity>
+
+    @Query("SELECT * FROM download_tasks WHERE engineState NOT IN ('COMPLETED', 'CANCELLED') ORDER BY createdAt DESC")
+    suspend fun getUnfinishedTaskMetas(): List<DownloadTaskMetaEntity>
+
+    @Query("SELECT * FROM download_segments WHERE downloadId = :downloadId ORDER BY startOffset ASC")
+    fun observeSegments(downloadId: String): Flow<List<DownloadSegmentEntity>>
+
+    @Query("SELECT * FROM download_segments ORDER BY downloadId ASC, startOffset ASC")
+    fun observeAllSegments(): Flow<List<DownloadSegmentEntity>>
+
+    @Query("SELECT * FROM download_segments WHERE downloadId = :downloadId ORDER BY startOffset ASC")
+    suspend fun getSegments(downloadId: String): List<DownloadSegmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTaskMeta(meta: DownloadTaskMetaEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSegments(segments: List<DownloadSegmentEntity>)
+
+    @Query("DELETE FROM download_segments WHERE downloadId = :downloadId")
+    suspend fun deleteSegmentsForDownload(downloadId: String)
+
+    @Query("DELETE FROM download_tasks WHERE downloadId = :downloadId")
+    suspend fun deleteTaskMeta(downloadId: String)
+
+    @Transaction
+    suspend fun checkpointTaskAndSegments(
+        meta: DownloadTaskMetaEntity,
+        segments: List<DownloadSegmentEntity>
+    ) {
+        upsertTaskMeta(meta)
+        deleteSegmentsForDownload(meta.downloadId)
+        if (segments.isNotEmpty()) {
+            upsertSegments(segments)
+        }
+    }
+
+    @Transaction
+    suspend fun deleteDownloadMetadata(downloadId: String) {
+        deleteSegmentsForDownload(downloadId)
+        deleteTaskMeta(downloadId)
+    }
+}
+
+@Dao
 interface MenuConfigDao {
     @Query("SELECT * FROM menu_config ORDER BY pageIndex ASC, positionIndex ASC")
     fun observeAll(): Flow<List<MenuConfigEntity>>

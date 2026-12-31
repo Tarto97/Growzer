@@ -37,5 +37,6 @@
     <string name="address_placeholder">Search or enter address</string>
     <string name="runtime_missing_title">Android System WebView Unavailable</string>
     <string name="runtime_missing_body">Growzer uses the operating system\'s native WebView runtime instead of bundling its own rendering engine. Install or enable Android System WebView from Google Play to browse the web.</string>
+    <string name="cd_open_local_file">Open local file</string>
     <string name="incognito_banner">Incognito session · History and cookies cleared on close</string>
 </resources>
